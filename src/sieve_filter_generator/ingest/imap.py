@@ -258,7 +258,20 @@ class ImapClient:
                         self.config.port,
                         ssl_context=ctx,
                     )
-            typ, _ = conn.login(self.config.user, self.config.password)
+            user = self.config.user
+            password = self.config.password
+            typ: str
+            if user.isascii() and password.isascii():
+                typ, _ = conn.login(user, password)
+            else:
+                pre_caps = getattr(conn, "capabilities", ())
+                if "AUTH=PLAIN" in pre_caps:
+                    payload = f"\x00{user}\x00{password}".encode()
+                    typ, _ = conn.authenticate("PLAIN", lambda _: payload)
+                else:
+                    if hasattr(conn, "_encoding"):
+                        conn._encoding = "utf-8"  # type: ignore[attr-defined]
+                    typ, _ = conn.login(user, password)
             if typ != "OK":
                 raise ImapError(f"IMAP login failed: {typ}")
             self._conn = conn

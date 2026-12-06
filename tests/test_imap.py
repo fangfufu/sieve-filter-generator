@@ -127,3 +127,51 @@ def test_imap_client_uses_readonly_examine_and_body_peek(
         cached_msgs = client2.fetch_folder("Junk", label="spam")
     assert len(cached_msgs) == 2
     assert fake2.fetch_specs == []
+
+
+def test_imap_client_handles_non_ascii_password_via_auth_plain_and_utf8(
+    tmp_path: Path,
+) -> None:
+    class _AuthPlainConn(_FakeImapConn):
+        capabilities = ("IMAP4REV1", "AUTH=PLAIN")
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.auth_payload: bytes | None = None
+
+        def authenticate(
+            self, mech: str, authobject: Any
+        ) -> tuple[str, list[bytes]]:
+            assert mech == "PLAIN"
+            self.auth_payload = authobject(b"")
+            return "OK", [b"Authenticated"]
+
+    fake_plain = _AuthPlainConn()
+    cfg = ImapConfig(
+        host="mail.example.org",
+        user="alice",
+        password="p@ss£word",
+        cache_dir=tmp_path,
+        use_cache=False,
+    )
+    with ImapClient(cfg, conn_factory=lambda _: fake_plain):
+        pass
+    assert fake_plain.auth_payload == b"\x00alice\x00p@ss\xc2\xa3word"
+
+    class _EncodingLoginConn(_FakeImapConn):
+        capabilities = ("IMAP4REV1",)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._encoding = "ascii"
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            # Simulate imaplib.IMAP4._command encoding args with self._encoding
+            user.encode(self._encoding)
+            password.encode(self._encoding)
+            return "OK", [b"Logged in"]
+
+    fake_login = _EncodingLoginConn()
+    with ImapClient(cfg, conn_factory=lambda _: fake_login):
+        pass
+    assert fake_login._encoding == "utf-8"
