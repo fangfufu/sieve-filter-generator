@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sieve-filter-generator"
+version = "0.1.0"
+description = """\
+Induce compact, zero-false-positive RFC 5228 Sieve spam filters \
+from labelled email corpora."""
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.13"
+dependencies = [
+    "keyring>=25.0.0",
+    "numpy>=2.1.0",
+    "ortools>=9.11.0",
+    "platformdirs>=4.3.0",
+    "pyside6>=6.8.0",
+    "scikit-learn>=1.6.0",
+    "scipy>=1.14.0",
+    "tldextract>=5.1.0",
+]
+
+[project.scripts]
+sieve-gen = "sieve_filter_generator.cli:main"
+sieve-gen-gui = "sieve_filter_generator.gui.app:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.120.0",
+    "mypy>=1.13.0",
+    "pytest>=8.3.0",
+    "pytest-qt>=4.4.0",
+    "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sieve_filter_generator"]
+
+[tool.ruff]
+line-length = 80
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "scipy.*", "ortools.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
