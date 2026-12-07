@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
 
 from sieve_filter_generator.config import ProfileStore
 from sieve_filter_generator.gui.code_tabs import CodeOutputTabs
+from sieve_filter_generator.gui.deploy_dialog import DeployDialog
 from sieve_filter_generator.gui.inspector import MessageInspectorWidget
 from sieve_filter_generator.gui.rule_model import RuleTableModel
 from sieve_filter_generator.gui.source_panel import SourceConfigPanel
+from sieve_filter_generator.gui.sweep_dialog import ImapSweepDialog
 from sieve_filter_generator.gui.triage_panel import TriagePanel
 from sieve_filter_generator.gui.worker import InductionJobSpec, InductionWorker
 from sieve_filter_generator.reporting import (
@@ -109,6 +111,8 @@ class MainWindow(QMainWindow):
         bottom_splitter = QSplitter(Qt.Orientation.Horizontal, work_splitter)
         self._inspector = MessageInspectorWidget(bottom_splitter)
         self._code_tabs = CodeOutputTabs(bottom_splitter)
+        self._code_tabs.deploy_requested.connect(self._on_deploy_requested)
+        self._code_tabs.sweep_requested.connect(self._on_sweep_requested)
         bottom_splitter.setSizes([450, 500])
 
         work_splitter.setSizes([340, 420])
@@ -240,3 +244,51 @@ class MainWindow(QMainWindow):
             else f"Simulator drift: {audit.drift_count}"
         )
         self._code_tabs.update_outputs(std_text, rc_text, guide_rows, parity)
+
+    def _on_deploy_requested(self) -> None:
+        if self._session is None:
+            return
+        cfg, mode, script_name, pos = self._source_panel.managesieve_settings()
+        if not cfg.host or not cfg.user or not cfg.password:
+            QMessageBox.warning(
+                self,
+                "ManageSieve Credentials Required",
+                "Enter ManageSieve host, username, and password in the "
+                "ManageSieve Server panel first.",
+            )
+            return
+        dlg = DeployDialog(
+            cfg,
+            generated_standard=self._session.serialise("standard"),
+            generated_roundcube=self._session.serialise("roundcube"),
+            deploy_mode=mode,
+            script_name=script_name,
+            position=pos,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_sweep_requested(self) -> None:
+        if self._session is None:
+            return
+        cfg, all_folders, ham_folders, sent_folders = (
+            self._source_panel.imap_sweep_settings()
+        )
+        if cfg is None:
+            QMessageBox.warning(
+                self,
+                "IMAP Credentials Required",
+                "Enter IMAP host, username, and password in the IMAP tab "
+                "before sweeping existing mail.",
+            )
+            return
+        dlg = ImapSweepDialog(
+            cfg,
+            self._session.serialise("standard"),
+            all_folders=all_folders,
+            default_folders=ham_folders or ["INBOX"],
+            sent_folders=sent_folders,
+            confirmed_ham_uids=frozenset(self._session.confirmed_ham_uids),
+            parent=self,
+        )
+        dlg.exec()

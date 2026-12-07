@@ -17,6 +17,7 @@ from sieve_filter_generator.sieve.capabilities import DEFAULT_EXTENSIONS
 
 APP_NAME = "sieve-filter-generator"
 KEYRING_SERVICE = "sieve-filter-generator-imap"
+SIEVE_KEYRING_SERVICE = "sieve-filter-generator-sieve"
 
 
 @dataclass(slots=True)
@@ -52,6 +53,14 @@ class Profile:
     cv_folds: int = 5
     ignore_upstream_spam_headers: bool = False
     leaked_spam_ids: list[str] = field(default_factory=list)
+    sieve_host: str = ""
+    sieve_port: int = 4190
+    sieve_tls_mode: str = "starttls"
+    sieve_user: str = ""
+    remember_sieve_password: bool = False
+    sieve_deploy_mode: str = "merge"
+    sieve_script_name: str = "sieve-filter-generator"
+    sieve_merge_position: str = "top"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Profile:
@@ -156,6 +165,56 @@ def delete_imap_password(host: str, user: str) -> bool:
     try:
         keyring.delete_password(
             KEYRING_SERVICE, _keyring_account(host, user)
+        )
+        return True
+    except KeyringError:
+        return False
+
+
+def _sieve_keyring_account(host: str, user: str, port: int = 4190) -> str:
+    return f"{user}@{host}:{port}".lower()
+
+
+def get_sieve_password(
+    host: str, user: str, port: int = 4190
+) -> str | None:
+    """Retrieve a stored ManageSieve password from the OS keyring."""
+    if not host or not user:
+        return None
+    try:
+        return keyring.get_password(
+            SIEVE_KEYRING_SERVICE, _sieve_keyring_account(host, user, port)
+        )
+    except KeyringError:
+        return None
+
+
+def set_sieve_password(
+    host: str, user: str, password: str, port: int = 4190
+) -> bool:
+    """Store a ManageSieve password in the OS keyring; return True if saved."""
+    if not host or not user:
+        return False
+    try:
+        keyring.set_password(
+            SIEVE_KEYRING_SERVICE,
+            _sieve_keyring_account(host, user, port),
+            password,
+        )
+        return True
+    except KeyringError:
+        return False
+
+
+def delete_sieve_password(
+    host: str, user: str, port: int = 4190
+) -> bool:
+    """Delete a stored ManageSieve password from the OS keyring."""
+    if not host or not user:
+        return False
+    try:
+        keyring.delete_password(
+            SIEVE_KEYRING_SERVICE, _sieve_keyring_account(host, user, port)
         )
         return True
     except KeyringError:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,22 +27,34 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sieve_filter_generator.cli import probe_managesieve
 from sieve_filter_generator.config import (
     Profile,
     ProfileStore,
     delete_imap_password,
+    delete_sieve_password,
     get_imap_password,
+    get_sieve_password,
     set_imap_password,
+    set_sieve_password,
 )
-from sieve_filter_generator.gui.worker import FolderListWorker, InductionJobSpec
+from sieve_filter_generator.deploy import (
+    DeployMode,
+    ManageSieveCapabilities,
+    ManageSieveConfig,
+    MergePosition,
+    TlsMode,
+)
+from sieve_filter_generator.gui.worker import (
+    FolderListWorker,
+    InductionJobSpec,
+    ManageSieveProbeWorker,
+)
 from sieve_filter_generator.ingest import ImapConfig, ImapFolderInfo
 from sieve_filter_generator.learner.validator import PipelineConfig
 from sieve_filter_generator.sieve.capabilities import (
     DEFAULT_EXTENSIONS,
     SUPPORTED_EXTENSIONS,
     CapabilitySet,
-    parse_managesieve_capabilities,
 )
 
 
@@ -58,6 +72,7 @@ class SourceConfigPanel(QWidget):
         super().__init__(parent)
         self._store = profile_store or ProfileStore()
         self._folder_worker: FolderListWorker | None = None
+        self._probe_worker: ManageSieveProbeWorker | None = None
         self._leaked_spam_ids: list[str] = []
 
         outer = QVBoxLayout(self)
@@ -70,6 +85,7 @@ class SourceConfigPanel(QWidget):
 
         layout.addWidget(self._build_profile_group())
         layout.addWidget(self._build_source_tabs())
+        layout.addWidget(self._build_managesieve_group())
         layout.addWidget(self._build_extensions_group())
         layout.addWidget(self._build_tuning_group())
         layout.addStretch(1)
@@ -189,6 +205,44 @@ class SourceConfigPanel(QWidget):
         row.addWidget(clr)
         return row
 
+    def _build_managesieve_group(self) -> QGroupBox:
+        box = QGroupBox("ManageSieve Server")
+        form = QFormLayout(box)
+
+        self._sieve_host = QLineEdit()
+        self._sieve_host.setPlaceholderText("sieve.example.com")
+        self._sieve_port = QSpinBox()
+        self._sieve_port.setRange(1, 65535)
+        self._sieve_port.setValue(4190)
+        self._sieve_tls = QComboBox()
+        self._sieve_tls.addItem("STARTTLS (port 4190)", "starttls")
+        self._sieve_tls.addItem("Implicit SSL/TLS", "ssl")
+        self._sieve_tls.addItem("None (unencrypted / localhost)", "none")
+        self._sieve_user = QLineEdit()
+        self._sieve_pw = QLineEdit()
+        self._sieve_pw.setEchoMode(QLineEdit.EchoMode.Password)
+        self._remember_sieve_pw_cb = QCheckBox(
+            "Remember ManageSieve password in keyring"
+        )
+        self._sieve_deploy_mode = QComboBox()
+        self._sieve_deploy_mode.addItem("Merge into active script", "merge")
+        self._sieve_deploy_mode.addItem("Standalone script", "standalone")
+        self._sieve_script_name = QLineEdit("sieve-filter-generator")
+        self._sieve_merge_pos = QComboBox()
+        self._sieve_merge_pos.addItem("Top (after require)", "top")
+        self._sieve_merge_pos.addItem("Bottom (end of script)", "bottom")
+
+        form.addRow("Host:", self._sieve_host)
+        form.addRow("Port:", self._sieve_port)
+        form.addRow("TLS:", self._sieve_tls)
+        form.addRow("Username:", self._sieve_user)
+        form.addRow("Password:", self._sieve_pw)
+        form.addRow("", self._remember_sieve_pw_cb)
+        form.addRow("Deploy mode:", self._sieve_deploy_mode)
+        form.addRow("Script name:", self._sieve_script_name)
+        form.addRow("Merge position:", self._sieve_merge_pos)
+        return box
+
     def _build_extensions_group(self) -> QGroupBox:
         box = QGroupBox("Enabled Sieve Extensions")
         vbox = QVBoxLayout(box)
@@ -199,9 +253,9 @@ class SourceConfigPanel(QWidget):
             cb.setToolTip(spec.description)
             self._ext_checks[name] = cb
             vbox.addWidget(cb)
-        probe_btn = QPushButton("Auto-Detect Port 4190")
-        probe_btn.clicked.connect(self._on_probe_4190)
-        vbox.addWidget(probe_btn)
+        self._probe_btn = QPushButton("Detect Extensions from ManageSieve")
+        self._probe_btn.clicked.connect(self._on_probe_4190)
+        vbox.addWidget(self._probe_btn)
         return box
 
     def _build_tuning_group(self) -> QGroupBox:
@@ -318,26 +372,96 @@ class SourceConfigPanel(QWidget):
                 out.append(item.text())
         return out
 
-    def _on_probe_4190(self) -> None:
+    def managesieve_settings(
+        self,
+    ) -> tuple[ManageSieveConfig, DeployMode, str, MergePosition]:
+        """Return current ManageSieve connection and deployment settings."""
+        cfg = ManageSieveConfig(
+            host=self._sieve_host.text().strip(),
+            port=self._sieve_port.value(),
+            tls_mode=cast(TlsMode, self._sieve_tls.currentData() or "starttls"),
+            user=self._sieve_user.text().strip(),
+            password=self._sieve_pw.text(),
+        )
+        mode = cast(
+            DeployMode, self._sieve_deploy_mode.currentData() or "merge"
+        )
+        script_name = (
+            self._sieve_script_name.text().strip() or "sieve-filter-generator"
+        )
+        pos = cast(
+            MergePosition, self._sieve_merge_pos.currentData() or "top"
+        )
+        return cfg, mode, script_name, pos
+
+    def imap_sweep_settings(
+        self,
+    ) -> tuple[ImapConfig | None, list[str], list[str], list[str]]:
+        """Return IMAP config, all folders, ham folders, and sent folders."""
         host = self._imap_host.text().strip()
-        if not host:
+        user = self._imap_user.text().strip()
+        pw = self._imap_pw.text()
+        if not host or not user or not pw:
+            return None, [], [], []
+        cfg = ImapConfig(
+            host=host,
+            port=self._imap_port.value(),
+            use_starttls=self._imap_starttls.isChecked(),
+            user=user,
+            password=pw,
+            limit=self._imap_limit.value(),
+            use_cache=self._use_cache_cb.isChecked(),
+        )
+        all_folders = [
+            str(
+                self._ham_folder_list.item(i).data(Qt.ItemDataRole.UserRole)
+                or self._ham_folder_list.item(i).text()
+            )
+            for i in range(self._ham_folder_list.count())
+            if self._ham_folder_list.item(i) is not None
+        ]
+        ham_folders = self._checked_items(self._ham_folder_list)
+        sent_folders = self._checked_items(self._sent_folder_list)
+        return cfg, all_folders, ham_folders, sent_folders
+
+    def _on_probe_4190(self) -> None:
+        cfg, _, _, _ = self.managesieve_settings()
+        if not cfg.host:
             QMessageBox.information(
-                self, "Host Required", "Enter the mail host first."
+                self,
+                "ManageSieve Host Required",
+                "Enter the ManageSieve server host first.",
             )
             return
-        try:
-            banner = probe_managesieve(host, 4190)
-            caps = parse_managesieve_capabilities(banner)
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        self._probe_btn.setEnabled(False)
+        self._status_lbl.setText(f"Probing {cfg.host}:{cfg.port}...")
+        auth = bool(cfg.user and cfg.password)
+        self._probe_worker = ManageSieveProbeWorker(cfg, authenticate=auth)
+        self._probe_worker.capabilities_loaded.connect(self._on_probe_loaded)
+        self._probe_worker.error.connect(self._on_probe_error)
+        self._probe_worker.start()
+
+    def _on_probe_loaded(self, caps_obj: object) -> None:
+        self._probe_btn.setEnabled(True)
+        if isinstance(caps_obj, ManageSieveCapabilities):
+            caps = caps_obj.to_capability_set()
             for name, cb in self._ext_checks.items():
                 cb.setChecked(caps.has(name))
-            self._status_lbl.setText("Updated extensions from port 4190.")
-        except Exception as exc:
-            QMessageBox.warning(
-                self,
-                "ManageSieve Probe Failed",
-                f"Could not reach {host}:4190 ({exc}). "
-                "Using checked extensions.",
+            self._status_lbl.setText(
+                "Updated extensions from ManageSieve server."
             )
+
+    def _on_probe_error(self, message: str) -> None:
+        self._probe_btn.setEnabled(True)
+        self._status_lbl.setText("ManageSieve probe failed.")
+        QMessageBox.warning(
+            self,
+            "ManageSieve Probe Failed",
+            f"Could not query ManageSieve ({message}). "
+            "Using checked extensions.",
+        )
 
     def _on_fetch_folders(self) -> None:
         host = self._imap_host.text().strip()
@@ -515,6 +639,27 @@ class SourceConfigPanel(QWidget):
         self._ignore_spam_hdrs_cb.setChecked(prof.ignore_upstream_spam_headers)
         self._leaked_spam_ids = list(prof.leaked_spam_ids)
 
+        self._sieve_host.setText(prof.sieve_host)
+        self._sieve_port.setValue(prof.sieve_port)
+        tls_idx = self._sieve_tls.findData(prof.sieve_tls_mode)
+        if tls_idx >= 0:
+            self._sieve_tls.setCurrentIndex(tls_idx)
+        self._sieve_user.setText(prof.sieve_user)
+        self._remember_sieve_pw_cb.setChecked(prof.remember_sieve_password)
+        if prof.remember_sieve_password:
+            s_pw = get_sieve_password(
+                prof.sieve_host, prof.sieve_user, prof.sieve_port
+            )
+            if s_pw is not None:
+                self._sieve_pw.setText(s_pw)
+        mode_idx = self._sieve_deploy_mode.findData(prof.sieve_deploy_mode)
+        if mode_idx >= 0:
+            self._sieve_deploy_mode.setCurrentIndex(mode_idx)
+        self._sieve_script_name.setText(prof.sieve_script_name)
+        pos_idx = self._sieve_merge_pos.findData(prof.sieve_merge_position)
+        if pos_idx >= 0:
+            self._sieve_merge_pos.setCurrentIndex(pos_idx)
+
     def _on_save_profile(self) -> None:
         current = self._profile_combo.currentText().strip()
         name, ok = QInputDialog.getText(
@@ -530,6 +675,15 @@ class SourceConfigPanel(QWidget):
             set_imap_password(host, user, self._imap_pw.text())
         elif not remember and host and user:
             delete_imap_password(host, user)
+
+        s_host = self._sieve_host.text().strip()
+        s_port = self._sieve_port.value()
+        s_user = self._sieve_user.text().strip()
+        s_remember = self._remember_sieve_pw_cb.isChecked()
+        if s_remember and s_host and s_user and self._sieve_pw.text():
+            set_sieve_password(s_host, s_user, self._sieve_pw.text(), s_port)
+        elif not s_remember and s_host and s_user:
+            delete_sieve_password(s_host, s_user, s_port)
 
         mode_str = "imap" if self._source_tabs.currentIndex() == 0 else "local"
         prof = Profile(
@@ -558,6 +712,21 @@ class SourceConfigPanel(QWidget):
             cv_folds=self._cv_folds_spin.value(),
             ignore_upstream_spam_headers=self._ignore_spam_hdrs_cb.isChecked(),
             leaked_spam_ids=list(self._leaked_spam_ids),
+            sieve_host=s_host,
+            sieve_port=s_port,
+            sieve_tls_mode=str(self._sieve_tls.currentData() or "starttls"),
+            sieve_user=s_user,
+            remember_sieve_password=s_remember,
+            sieve_deploy_mode=str(
+                self._sieve_deploy_mode.currentData() or "merge"
+            ),
+            sieve_script_name=(
+                self._sieve_script_name.text().strip()
+                or "sieve-filter-generator"
+            ),
+            sieve_merge_position=str(
+                self._sieve_merge_pos.currentData() or "top"
+            ),
         )
         self._store.save(prof)
         self._refresh_profile_combo(clean)

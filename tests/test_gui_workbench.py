@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 
-from sieve_filter_generator.config import ProfileStore
+from sieve_filter_generator.config import Profile, ProfileStore
+from sieve_filter_generator.deploy import (
+    CheckResult,
+    ManageSieveConfig,
+    RemoteScriptInfo,
+    ScriptBackupStore,
+    SweepCandidate,
+    SweepReport,
+)
 from sieve_filter_generator.features import MiningContext, mine_all_predicates
+from sieve_filter_generator.gui.deploy_dialog import DeployDialog
 from sieve_filter_generator.gui.main_window import MainWindow
+from sieve_filter_generator.gui.sweep_dialog import ImapSweepDialog
 from sieve_filter_generator.ingest import (
+    ImapConfig,
     SelfAddresses,
     TrustedCorrespondents,
     assign_campaign_keys,
@@ -122,3 +134,161 @@ def test_gui_workbench_triage_and_rule_toggle(
         idx0, Qt.CheckState.Unchecked, Qt.ItemDataRole.CheckStateRole
     )
     assert "0/6 (0.0%)" in win._summary_label.text()
+
+
+def test_gui_profile_loads_managesieve_settings(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    store = ProfileStore(config_dir=tmp_path)
+    store.save(
+        Profile(
+            name="prod",
+            sieve_host="sieve.example.org",
+            sieve_port=4191,
+            sieve_tls_mode="ssl",
+            sieve_user="alice",
+            sieve_deploy_mode="standalone",
+            sieve_script_name="antispam",
+            sieve_merge_position="bottom",
+        )
+    )
+    win = MainWindow(profile_store=store)
+    qtbot.addWidget(win)
+    win._source_panel._profile_combo.setCurrentText("prod")
+
+    cfg, mode, name, pos = win._source_panel.managesieve_settings()
+    assert cfg.host == "sieve.example.org"
+    assert cfg.port == 4191
+    assert cfg.tls_mode == "ssl"
+    assert cfg.user == "alice"
+    assert mode == "standalone"
+    assert name == "antispam"
+    assert pos == "bottom"
+
+
+def test_gui_deploy_dialog_preview_and_apply(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    uploaded: dict[str, str] = {}
+
+    class _FakeClient:
+        def __init__(self, cfg: ManageSieveConfig) -> None:
+            self.config = cfg
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def list_scripts(self) -> list[RemoteScriptInfo]:
+            return [RemoteScriptInfo(name="roundcube", active=True)]
+
+        def get_script(self, name: str) -> str:
+            _ = name
+            return 'require ["vacation"];\n'
+
+        def check_script(self, content: str) -> CheckResult:
+            _ = content
+            return CheckResult(ok=True)
+
+        def have_space(self, name: str, size: int) -> bool:
+            _ = name, size
+            return True
+
+        def put_script(self, name: str, content: str) -> list[str]:
+            uploaded[name] = content
+            return []
+
+        def set_active(self, name: str) -> None:
+            _ = name
+
+    cfg = ManageSieveConfig(
+        host="sieve.example.org", user="alice", password="pw"
+    )
+    with (
+        patch(
+            "sieve_filter_generator.gui.worker.ManageSieveClient", _FakeClient
+        ),
+        patch("PySide6.QtWidgets.QMessageBox.information"),
+    ):
+        dlg = DeployDialog(
+            cfg,
+            generated_standard=(
+                'require ["fileinto"];\n'
+                'if address :domain :is "From" "bad.biz" {\n'
+                '    fileinto "Junk";\n'
+                "}\n"
+            ),
+            generated_roundcube='require ["fileinto"];\n',
+            deploy_mode="merge",
+            script_name="sieve-filter-generator",
+            position="top",
+            backup_store=ScriptBackupStore(backup_dir=tmp_path / "backups"),
+        )
+        qtbot.addWidget(dlg)
+        qtbot.waitUntil(lambda: dlg._apply_btn.isEnabled(), timeout=3000)
+        assert "CHECKSCRIPT: Passed" in dlg._check_lbl.text()
+        assert "bad.biz" in dlg._final_edit.toPlainText()
+
+        dlg._apply_btn.click()
+        qtbot.waitUntil(lambda: "roundcube" in uploaded, timeout=3000)
+        assert "vacation" in uploaded["roundcube"]
+        assert "bad.biz" in uploaded["roundcube"]
+
+
+def test_gui_sweep_dialog_scan_and_apply(qtbot: Any) -> None:
+    msg = normalise_email_bytes(
+        b"From: bad@spam.biz\r\nSubject: Promo\r\n\r\nBuy",
+        uid="imap:INBOX:77",
+        label="ham",
+        source="imap://imap.example.org/INBOX",
+    )
+    cand = SweepCandidate(
+        folder="INBOX",
+        uidvalidity="1",
+        imap_uid="77",
+        message=msg,
+        matched_rules=("AutoSpam",),
+        actions=(),
+        target_mailbox="Junk",
+        flags_to_add=(),
+        is_discard=False,
+    )
+    applied_uids: list[str] = []
+
+    class _FakeSweeper:
+        def __init__(self, cfg: ImapConfig) -> None:
+            self.config = cfg
+
+        def scan_folders(
+            self, *args: object, **kwargs: object
+        ) -> tuple[list[SweepCandidate], tuple[str, ...], int]:
+            _ = args, kwargs
+            return [cand], ("Junk",), 1
+
+        def execute_sweep(
+            self, candidates: list[SweepCandidate], **kwargs: object
+        ) -> SweepReport:
+            _ = kwargs
+            applied_uids.extend(c.imap_uid for c in candidates)
+            return SweepReport(1, 1, 1, 0, 0)
+
+    cfg = ImapConfig(host="imap.example.org", user="alice", password="pw")
+    with (
+        patch("sieve_filter_generator.gui.worker.ImapSweeper", _FakeSweeper),
+        patch("PySide6.QtWidgets.QMessageBox.information"),
+    ):
+        dlg = ImapSweepDialog(
+            cfg,
+            'require ["fileinto"];\n',
+            all_folders=["INBOX", "Archive"],
+            default_folders=["INBOX"],
+        )
+        qtbot.addWidget(dlg)
+        dlg._scan_btn.click()
+        qtbot.waitUntil(lambda: dlg._table.rowCount() == 1, timeout=3000)
+        assert dlg._apply_btn.isEnabled()
+
+        dlg._apply_btn.click()
+        qtbot.waitUntil(lambda: applied_uids == ["77"], timeout=3000)

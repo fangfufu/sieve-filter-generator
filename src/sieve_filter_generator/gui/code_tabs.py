@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -70,6 +70,9 @@ class SieveHighlighter(QSyntaxHighlighter):
 class CodeOutputTabs(QWidget):
     """Tabbed Standard .sieve, Roundcube .sieve, and Visual Guide viewer."""
 
+    deploy_requested = Signal()
+    sweep_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -99,11 +102,19 @@ class CodeOutputTabs(QWidget):
         self._copy_btn.clicked.connect(self._copy_active)
         self._save_btn = QPushButton("Save .sieve As...")
         self._save_btn.clicked.connect(self._save_active)
+        self._deploy_btn = QPushButton("Deploy to Sieve Server...")
+        self._deploy_btn.setEnabled(False)
+        self._deploy_btn.clicked.connect(self.deploy_requested.emit)
+        self._sweep_btn = QPushButton("Sweep Existing Mail...")
+        self._sweep_btn.setEnabled(False)
+        self._sweep_btn.clicked.connect(self.sweep_requested.emit)
         self._parity_label = QLabel("")
         self._parity_label.setAlignment(Qt.AlignmentFlag.AlignRight)
 
         bar.addWidget(self._copy_btn)
         bar.addWidget(self._save_btn)
+        bar.addWidget(self._deploy_btn)
+        bar.addWidget(self._sweep_btn)
         bar.addStretch(1)
         bar.addWidget(self._parity_label)
         layout.addLayout(bar)
@@ -127,6 +138,9 @@ class CodeOutputTabs(QWidget):
         self._std_edit.setPlainText(standard_text)
         self._rc_edit.setPlainText(roundcube_text)
         self._parity_label.setText(parity_status)
+        has_script = bool(standard_text.strip())
+        self._deploy_btn.setEnabled(has_script)
+        self._sweep_btn.setEnabled(has_script)
 
         self._guide_table.setRowCount(len(guide_rows))
         for idx, row in enumerate(guide_rows):

@@ -15,6 +15,15 @@ archives.
 - **Strictly Read-Only IMAP Ingestion**: Uses `EXAMINE` (`readonly=True`) and
   `BODY.PEEK` so unread (`\Seen`) flags and remote mailbox state are never
   altered.
+- **Direct ManageSieve Deployment (RFC 5804)**: Connects over `STARTTLS`,
+  implicit `SSL/TLS`, or unencrypted (`none`, e.g. `localhost`) with separate
+  ManageSieve credentials and keyring storage, validates scripts server-side
+  via `CHECKSCRIPT`, backs up prior remote scripts locally (`0o600`), and
+  losslessly merges generated rules into the active script (or deploys
+  standalone).
+- **Opt-In Retroactive IMAP Sweep**: Scans existing IMAP folders read-only to
+  preview matches (protecting `Sent` correspondents and confirmed ham), then
+  applies approved moves via `UID MOVE` (or `UID COPY` + `UID EXPUNGE`).
 - **Configurable Sieve Extensions**: Defaults to `fileinto`, `body`, `regex`,
   `relational`, `comparator-i;ascii-numeric`, and `imap4flags`, with full
   GUI checkboxes and `--extensions` / `--enable-extensions` /
@@ -69,6 +78,22 @@ uv run sieve-gen evaluate \
   --script spam-filter.sieve \
   --spam ./spam \
   --ham ./ham
+
+# 5. Deploy to a ManageSieve server (dry-run diff, then apply)
+uv run sieve-gen deploy \
+  --script spam-filter.sieve \
+  --sieve-host sieve.example.com \
+  --sieve-user alice@example.com \
+  --dry-run
+
+# 6. Retroactively sweep existing IMAP mail (dry-run first)
+uv run sieve-gen sweep \
+  --script spam-filter.sieve \
+  --imap-host mail.example.com \
+  --imap-user alice@example.com \
+  --imap-folder "INBOX" \
+  --imap-sent-folder "Sent" \
+  --dry-run
 ```
 
 ## Development & Testing

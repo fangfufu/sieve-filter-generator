@@ -10,8 +10,24 @@ import ssl
 import sys
 from datetime import date
 from pathlib import Path
+from typing import cast
 
-from sieve_filter_generator.config import get_imap_password
+from sieve_filter_generator.config import (
+    get_imap_password,
+    get_sieve_password,
+)
+from sieve_filter_generator.deploy import (
+    DeployMode,
+    ImapSweeper,
+    ManageSieveClient,
+    ManageSieveConfig,
+    ManageSieveError,
+    MergePosition,
+    TlsMode,
+    apply_deployment,
+    prepare_deployment,
+    probe_managesieve_capabilities,
+)
 from sieve_filter_generator.ingest import (
     ImapClient,
     ImapConfig,
@@ -70,6 +86,80 @@ def probe_managesieve(host: str, port: int = 4190, timeout: float = 8.0) -> str:
                 return "\n".join(banner_lines)
         sock.sendall(b"LOGOUT\r\n")
     return "\n".join(banner_lines)
+
+
+def _resolve_sieve_password(args: argparse.Namespace) -> str:
+    env_name = getattr(args, "sieve_password_env", "SIEVE_GEN_SIEVE_PASSWORD")
+    if getattr(args, "sieve_password_stdin", False):
+        return sys.stdin.readline().rstrip("\r\n")
+    env_val = os.environ.get(env_name)
+    if env_val is not None:
+        return env_val
+    host = getattr(args, "sieve_host", "") or getattr(args, "host", "")
+    port = getattr(args, "sieve_port", 4190)
+    if not getattr(args, "sieve_host", "") and getattr(args, "port", None):
+        port = args.port
+    user = getattr(args, "sieve_user", "")
+    stored = get_sieve_password(host, user, port)
+    if stored is not None:
+        return stored
+    return getpass.getpass(
+        f"ManageSieve password for {user}@{host}:{port}: "
+    )
+
+
+def _sieve_config_from_args(
+    args: argparse.Namespace, *, require_auth: bool
+) -> ManageSieveConfig:
+    host = getattr(args, "sieve_host", "") or getattr(args, "host", "")
+    port = getattr(args, "sieve_port", 4190)
+    if not getattr(args, "sieve_host", "") and getattr(args, "port", None):
+        port = args.port
+    tls_mode = cast(TlsMode, getattr(args, "sieve_tls", "starttls"))
+    user = getattr(args, "sieve_user", "")
+    password = (
+        _resolve_sieve_password(args) if (require_auth or user) else ""
+    )
+    return ManageSieveConfig(
+        host=host,
+        port=port,
+        tls_mode=tls_mode,
+        user=user,
+        password=password,
+    )
+
+
+def _add_managesieve_args(
+    parser: argparse.ArgumentParser, *, required: bool = True
+) -> None:
+    parser.add_argument(
+        "--sieve-host",
+        required=required,
+        default="" if not required else argparse.SUPPRESS,
+        help="ManageSieve server host.",
+    )
+    parser.add_argument("--sieve-port", type=int, default=4190)
+    parser.add_argument(
+        "--sieve-tls",
+        choices=["starttls", "ssl", "none"],
+        default="starttls",
+    )
+    parser.add_argument(
+        "--sieve-user",
+        required=required,
+        default="" if not required else argparse.SUPPRESS,
+        help="ManageSieve username.",
+    )
+    parser.add_argument(
+        "--sieve-password-env",
+        default="SIEVE_GEN_SIEVE_PASSWORD",
+        help="Env var holding ManageSieve password.",
+    )
+    parser.add_argument(
+        "--sieve-password-stdin",
+        action="store_true",
+        help="Read ManageSieve password from stdin.",
+    )
 
 
 def _resolve_imap_password(args: argparse.Namespace) -> str:
@@ -251,11 +341,154 @@ def _cmd_list_extensions() -> int:
 
 
 def _cmd_probe(args: argparse.Namespace) -> int:
-    output = probe_managesieve(args.host, args.port)
-    print(output)
-    caps = parse_managesieve_capabilities(output)
-    print("\nDetected supported extensions:", ", ".join(sorted(caps.enabled)))
+    host = args.sieve_host or args.host
+    if not host:
+        print("Error: --sieve-host (or --host) is required.", file=sys.stderr)
+        return 2
+    cfg = _sieve_config_from_args(args, require_auth=bool(args.sieve_user))
+    caps = probe_managesieve_capabilities(
+        cfg, authenticate=bool(cfg.user and cfg.password)
+    )
+    for line in caps.raw_lines:
+        print(line)
+    supported = sorted(caps.to_capability_set().enabled)
+    print("\nDetected supported extensions:", ", ".join(supported))
     return 0
+
+
+def _cmd_list_scripts(args: argparse.Namespace) -> int:
+    cfg = _sieve_config_from_args(args, require_auth=True)
+    with ManageSieveClient(cfg) as client:
+        for script in client.list_scripts():
+            marker = " [ACTIVE]" if script.active else ""
+            print(f"{script.name}{marker}")
+    return 0
+
+
+def _deploy_to_server(
+    args: argparse.Namespace,
+    *,
+    std_text: str,
+    rc_text: str | None,
+) -> int:
+    cfg = _sieve_config_from_args(args, require_auth=True)
+    mode = cast(
+        DeployMode,
+        getattr(args, "sieve_mode", None) or getattr(args, "mode", "merge"),
+    )
+    script_name = str(
+        getattr(args, "sieve_script_name", None)
+        or getattr(args, "script_name", "sieve-filter-generator")
+    )
+    position = cast(
+        MergePosition,
+        getattr(args, "sieve_position", None)
+        or getattr(args, "position", "top"),
+    )
+    no_activate = getattr(args, "sieve_no_activate", False) or getattr(
+        args, "no_activate", False
+    )
+    dry_run = getattr(args, "sieve_dry_run", False) or getattr(
+        args, "dry_run", False
+    )
+
+    with ManageSieveClient(cfg) as client:
+        plan = prepare_deployment(
+            client,
+            generated_standard=std_text,
+            generated_roundcube=rc_text,
+            deploy_mode=mode,
+            script_name=script_name,
+            position=position,
+        )
+        sys.stderr.write(
+            f"Target script: {plan.target_name} (mode={plan.deploy_mode})\n"
+        )
+        if plan.diff_text:
+            sys.stderr.write(plan.diff_text)
+        else:
+            sys.stderr.write("(No changes compared to remote script.)\n")
+
+        if not plan.check_result.ok:
+            sys.stderr.write(
+                f"CHECKSCRIPT failed: {plan.check_result.diagnostics}\n"
+            )
+            return 1
+        if dry_run:
+            sys.stderr.write("Dry-run mode: no changes uploaded.\n")
+            return 0
+        outcome = apply_deployment(client, plan, activate=not no_activate)
+        state = "activated" if outcome.activated else "uploaded (inactive)"
+        sys.stderr.write(
+            f"ManageSieve script {plan.target_name!r} {state}.\n"
+        )
+        if outcome.backup_entry is not None:
+            sys.stderr.write(
+                f"Backup saved: {outcome.backup_entry.script_path}\n"
+            )
+    return 0
+
+
+def _cmd_deploy(args: argparse.Namespace) -> int:
+    text = Path(args.script).read_text(encoding="utf-8")
+    return _deploy_to_server(args, std_text=text, rc_text=None)
+
+
+def _cmd_sweep(args: argparse.Namespace) -> int:
+    script_text = Path(args.script).read_text(encoding="utf-8")
+    script = parse_script(script_text)
+    since_dt = date.fromisoformat(args.imap_since) if args.imap_since else None
+    cfg = ImapConfig(
+        host=args.imap_host,
+        port=args.imap_port,
+        use_starttls=args.imap_starttls,
+        user=args.imap_user,
+        password=_resolve_imap_password(args),
+        limit=args.imap_limit,
+        since_date=since_dt,
+        use_cache=not args.no_cache,
+        cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+    )
+    sweeper = ImapSweeper(cfg)
+    candidates, skipped, scanned = sweeper.scan_folders(
+        script,
+        args.imap_folder,
+        sent_folders=args.imap_sent_folder,
+    )
+    if skipped:
+        sys.stderr.write(
+            f"Skipped target folder(s): {', '.join(skipped)}\n"
+        )
+    sys.stderr.write(
+        f"Scanned {scanned} message(s); matched {len(candidates)}.\n"
+    )
+    for cand in candidates[:50]:
+        dest = cand.target_mailbox or ("DISCARD" if cand.is_discard else "KEEP")
+        sys.stderr.write(
+            f"  [{cand.folder} UID {cand.imap_uid}] -> {dest} | "
+            f"{cand.message.subject()[:60]}\n"
+        )
+    if args.dry_run or not candidates:
+        return 0
+    if not args.yes:
+        ans = input(
+            f"Apply actions to {len(candidates)} message(s)? [y/N]: "
+        ).strip()
+        if ans.lower() not in {"y", "yes"}:
+            sys.stderr.write("Sweep aborted.\n")
+            return 0
+    report = sweeper.execute_sweep(
+        candidates,
+        allow_discard=args.allow_discard,
+        create_missing_folders=args.create_missing_folders,
+    )
+    sys.stderr.write(
+        f"Moved: {report.moved_messages}, Flagged: {report.flagged_messages}, "
+        f"Discarded: {report.discarded_messages}\n"
+    )
+    for err in report.errors:
+        sys.stderr.write(f"Warning: {err}\n")
+    return 1 if report.errors else 0
 
 
 def _cmd_list_folders(args: argparse.Namespace) -> int:
@@ -320,6 +553,19 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         script = session.build_sieve_script(output_format=fmt)
         sys.stderr.write("\n" + format_visual_guide(script))
 
+    if args.deploy:
+        try:
+            deploy_rc = _deploy_to_server(
+                args,
+                std_text=session.serialise("standard"),
+                rc_text=session.serialise("roundcube"),
+            )
+            if deploy_rc != 0:
+                return deploy_rc
+        except ManageSieveError as exc:
+            sys.stderr.write(f"ManageSieve deployment error: {exc}\n")
+            return 1
+
     return 0 if audit.drift_count == 0 else 1
 
 
@@ -378,6 +624,19 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--ignore-upstream-spam-headers", action="store_true")
     gen.add_argument("--exclude-ham-id", action="append", default=[])
     gen.add_argument("--output", "-o", default="")
+    gen.add_argument("--deploy", action="store_true")
+    _add_managesieve_args(gen, required=False)
+    gen.add_argument(
+        "--sieve-mode", choices=["merge", "standalone"], default="merge"
+    )
+    gen.add_argument(
+        "--sieve-script-name", default="sieve-filter-generator"
+    )
+    gen.add_argument(
+        "--sieve-position", choices=["top", "bottom"], default="top"
+    )
+    gen.add_argument("--sieve-no-activate", action="store_true")
+    gen.add_argument("--sieve-dry-run", action="store_true")
 
     ev = sub.add_parser("evaluate", help="Evaluate an existing .sieve script.")
     ev.add_argument("--script", required=True)
@@ -394,8 +653,48 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list-extensions", help="List supported Sieve extensions.")
 
     pr = sub.add_parser("probe", help="Query ManageSieve port 4190.")
-    pr.add_argument("--host", required=True)
+    pr.add_argument("--host", default="")
     pr.add_argument("--port", type=int, default=4190)
+    _add_managesieve_args(pr, required=False)
+
+    ls = sub.add_parser(
+        "list-scripts", help="List scripts on a ManageSieve server."
+    )
+    _add_managesieve_args(ls, required=True)
+
+    dp = sub.add_parser(
+        "deploy", help="Deploy a .sieve script to a ManageSieve server."
+    )
+    dp.add_argument("--script", required=True)
+    _add_managesieve_args(dp, required=True)
+    dp.add_argument("--mode", choices=["merge", "standalone"], default="merge")
+    dp.add_argument("--script-name", default="sieve-filter-generator")
+    dp.add_argument("--position", choices=["top", "bottom"], default="top")
+    dp.add_argument("--no-activate", action="store_true")
+    dp.add_argument("--dry-run", action="store_true")
+
+    sw = sub.add_parser(
+        "sweep", help="Retroactively apply a .sieve script to IMAP folders."
+    )
+    sw.add_argument("--script", required=True)
+    sw.add_argument("--imap-host", required=True)
+    sw.add_argument("--imap-port", type=int, default=993)
+    sw.add_argument("--imap-starttls", action="store_true")
+    sw.add_argument("--imap-user", required=True)
+    sw.add_argument("--imap-password-env", default="SIEVE_GEN_IMAP_PASSWORD")
+    sw.add_argument("--imap-password-stdin", action="store_true")
+    sw.add_argument(
+        "--imap-folder", action="append", required=True, help="Folder to sweep."
+    )
+    sw.add_argument("--imap-sent-folder", action="append", default=[])
+    sw.add_argument("--imap-limit", type=int, default=2000)
+    sw.add_argument("--imap-since", default="")
+    sw.add_argument("--no-cache", action="store_true")
+    sw.add_argument("--cache-dir", default="")
+    sw.add_argument("--dry-run", action="store_true")
+    sw.add_argument("--yes", "-y", action="store_true")
+    sw.add_argument("--allow-discard", action="store_true")
+    sw.add_argument("--create-missing-folders", action="store_true")
 
     sub.add_parser("gui", help="Launch the PySide6 desktop workbench.")
     return parser
@@ -409,6 +708,12 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_list_extensions()
     if args.command == "probe":
         return _cmd_probe(args)
+    if args.command == "list-scripts":
+        return _cmd_list_scripts(args)
+    if args.command == "deploy":
+        return _cmd_deploy(args)
+    if args.command == "sweep":
+        return _cmd_sweep(args)
     if args.command == "list-folders":
         return _cmd_list_folders(args)
     if args.command == "generate":

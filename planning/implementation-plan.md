@@ -537,6 +537,10 @@ sieve-gen probe --host mail.example.com --port 4190
   syntax-highlighted `CodeOutputTabs`, `pytest-qt` offscreen tests)
 - [x] **M7 — Documentation & Quality Polish** (`README.md`, `ruff`, `mypy --strict`,
   80-column checks, and full `pytest` verification)
+- [x] **M8 — Direct ManageSieve Deployment & Retroactive IMAP Sweep** (`deploy/`
+  RFC 5804 client, lossless script merger, `0o600` local backups, two-phase
+  `ImapSweeper`, CLI `list-scripts`/`deploy`/`sweep`, and PySide6
+  `DeployDialog`/`ImapSweepDialog`)
 
 1. **M1 — Scaffolding & Sieve Engine**
    - *Scope*: `uv` project setup, capability registry, Sieve AST, `standard` and
