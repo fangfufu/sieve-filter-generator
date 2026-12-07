@@ -160,7 +160,8 @@ def synthesise_candidates(
     noisy_seeds = [
         r
         for r in atomics
-        if r.ham_count > 0 and r.spam_count >= min_support
+        if r.ham_count > 0
+        and (r.spam_count >= min_support or r.category == "user_feature")
     ]
     noisy_seeds.sort(
         key=lambda r: _precision_score(r.spam_count, r.ham_count),
@@ -251,7 +252,8 @@ def synthesise_candidates(
     guard_targets = [
         r
         for r in atomics
-        if 1 <= r.ham_count <= max_guard_ham and r.spam_count >= min_support
+        if 1 <= r.ham_count <= max_guard_ham
+        and (r.spam_count >= min_support or r.category == "user_feature")
     ]
     for target in guard_targets[:40]:
         for guard in guards:

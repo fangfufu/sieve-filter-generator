@@ -12,6 +12,7 @@ from PySide6.QtCore import QThread, Signal
 
 from sieve_filter_generator.deploy import (
     BackupEntry,
+    DeployFormat,
     DeploymentPlan,
     DeployMode,
     ImapSweeper,
@@ -23,6 +24,7 @@ from sieve_filter_generator.deploy import (
     prepare_deployment,
     probe_managesieve_capabilities,
 )
+from sieve_filter_generator.features.user_features import UserSieveFeature
 from sieve_filter_generator.ingest import (
     ImapClient,
     ImapConfig,
@@ -32,6 +34,7 @@ from sieve_filter_generator.ingest import (
 )
 from sieve_filter_generator.learner.validator import (
     PipelineConfig,
+    rerun_cv_on_session,
     run_induction_pipeline,
 )
 from sieve_filter_generator.session import WorkbenchSession
@@ -219,6 +222,44 @@ class InductionWorker(QThread):
             self.error.emit(str(exc))
 
 
+class RerunCvWorker(QThread):
+    """Re-run k-fold cross-validation on an already-loaded session."""
+
+    progress = Signal(str, int, int)
+    completed = Signal(object)
+    cancelled = Signal()
+    error = Signal(str)
+
+    def __init__(
+        self,
+        session: WorkbenchSession,
+        user_features: list[UserSieveFeature],
+    ) -> None:
+        super().__init__()
+        self._session = session
+        self._user_features = list(user_features)
+        self._cancel_event = threading.Event()
+
+    def request_cancel(self) -> None:
+        """Signal cooperative cancellation."""
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        try:
+            updated = rerun_cv_on_session(
+                self._session,
+                user_features=self._user_features,
+                progress_cb=lambda st, d, t: self.progress.emit(st, d, t),
+                cancel_event=self._cancel_event,
+            )
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+                return
+            self.completed.emit(updated)
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class ManageSieveProbeWorker(QThread):
     """Probe ManageSieve capabilities off-thread."""
 
@@ -255,6 +296,7 @@ class ManageSievePrepareWorker(QThread):
         generated_standard: str,
         generated_roundcube: str | None,
         deploy_mode: DeployMode,
+        deploy_format: DeployFormat = "auto",
         script_name: str,
         position: MergePosition,
     ) -> None:
@@ -263,6 +305,7 @@ class ManageSievePrepareWorker(QThread):
         self._generated_standard = generated_standard
         self._generated_roundcube = generated_roundcube
         self._deploy_mode = deploy_mode
+        self._deploy_format: DeployFormat = deploy_format
         self._script_name = script_name
         self._position = position
 
@@ -274,6 +317,7 @@ class ManageSievePrepareWorker(QThread):
                     generated_standard=self._generated_standard,
                     generated_roundcube=self._generated_roundcube,
                     deploy_mode=self._deploy_mode,
+                    deploy_format=self._deploy_format,
                     script_name=self._script_name,
                     position=self._position,
                 )

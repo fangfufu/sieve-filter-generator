@@ -10,15 +10,19 @@ archives.
 - **PySide6 Desktop Workbench (`sieve-gen gui`)**: Interactive desktop UI with
   saved connection profiles, opt-in OS keyring credential storage, checkable
   IMAP folder selectors (`Spam`, `Ham`, optional `Sent`), live rule toggles,
-  a **Near-Misses** leaked-spam triage tab, safe plain-text message inspection,
-  and live Standard / Roundcube `.sieve` + Visual Guide tabs.
+  a **Near-Misses** leaked-spam triage tab, an **Escaped Spam** inspection tab
+  with a live **Rule Crafter** (real-time simulator FP checks and `AND`/`NOT`
+  remediation), a **Detection Features** tab for constructing Sieve rules fed
+  into $k$-fold cross-validation, safe plain-text message inspection, and live
+  Standard / Roundcube `.sieve` + Visual Guide tabs.
 - **Strictly Read-Only IMAP Ingestion**: Uses `EXAMINE` (`readonly=True`) and
   `BODY.PEEK` so unread (`\Seen`) flags and remote mailbox state are never
   altered.
 - **Direct ManageSieve Deployment (RFC 5804)**: Connects over `STARTTLS`,
   implicit `SSL/TLS`, or unencrypted (`none`, e.g. `localhost`) with separate
   ManageSieve credentials and keyring storage, validates scripts server-side
-  via `CHECKSCRIPT`, backs up prior remote scripts locally (`0o600`), and
+  via `CHECKSCRIPT`, backs up prior remote scripts locally (`0o600`), supports
+  explicit `Auto` / `Standard` / `Roundcube` upload format selection, and
   losslessly merges generated rules into the active script (or deploys
   standalone).
 - **Opt-In Retroactive IMAP Sweep**: Scans existing IMAP folders read-only to
@@ -73,20 +77,27 @@ uv run sieve-gen generate \
   --extensions fileinto,body \
   --output spam-filter.sieve
 
-# 4. Evaluate an existing .sieve script
+# 4. Evaluate an existing .sieve script (with escaped-spam breakdown)
 uv run sieve-gen evaluate \
   --script spam-filter.sieve \
   --spam ./spam \
+  --ham ./ham \
+  --show-escaped
+
+# 5. Test a crafted Sieve rule expression & check ham false positives
+uv run sieve-gen test-rule \
+  --test 'header :contains "Subject" "urgent wire"' \
+  --spam ./spam \
   --ham ./ham
 
-# 5. Deploy to a ManageSieve server (dry-run diff, then apply)
+# 6. Deploy to a ManageSieve server (dry-run diff, then apply)
 uv run sieve-gen deploy \
   --script spam-filter.sieve \
   --sieve-host sieve.example.com \
   --sieve-user alice@example.com \
   --dry-run
 
-# 6. Retroactively sweep existing IMAP mail (dry-run first)
+# 7. Retroactively sweep existing IMAP mail (dry-run first)
 uv run sieve-gen sweep \
   --script spam-filter.sieve \
   --imap-host mail.example.com \

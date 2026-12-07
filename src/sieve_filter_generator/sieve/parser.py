@@ -475,3 +475,18 @@ def parse_script(text: str) -> SieveScript:
     """Parse an RFC 5228 Sieve script string into a SieveScript AST."""
     tokens, rule_comments = _tokenise(text)
     return _Parser(tokens, rule_comments).parse_script()
+
+
+def parse_test(text: str) -> SieveTest:
+    """Parse a single RFC 5228 Sieve test expression into a SieveTest AST."""
+    tokens, rule_comments = _tokenise(text)
+    if not tokens:
+        raise SieveParseError("Empty Sieve test expression")
+    parser = _Parser(tokens, rule_comments)
+    test = parser._parse_test()
+    trailing = parser._peek()
+    if trailing is not None:
+        raise SieveParseError(
+            f"Unexpected trailing token {trailing.value!r} at {trailing.pos}"
+        )
+    return test

@@ -19,6 +19,7 @@ from sieve_filter_generator.deploy.merger import (
 )
 
 DeployMode = Literal["merge", "standalone"]
+DeployFormat = Literal["auto", "standard", "roundcube"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,7 @@ def prepare_deployment(
     generated_standard: str,
     generated_roundcube: str | None = None,
     deploy_mode: DeployMode = "merge",
+    deploy_format: DeployFormat = "auto",
     script_name: str = "sieve-filter-generator",
     position: MergePosition = "top",
 ) -> DeploymentPlan:
@@ -70,19 +72,32 @@ def prepare_deployment(
         previous_content = client.get_script(target_name)
 
     used_rc = False
-    if deploy_mode == "merge":
-        used_rc = detect_roundcube_format(previous_content)
+    if deploy_format == "roundcube" and generated_roundcube is not None:
+        used_rc = True
+        chosen = generated_roundcube
+    elif deploy_format == "standard":
+        used_rc = False
+        chosen = generated_standard
+    elif deploy_mode == "merge":
+        used_rc = (
+            detect_roundcube_format(previous_content)
+            and generated_roundcube is not None
+        )
         chosen = (
             generated_roundcube
-            if used_rc and generated_roundcube is not None
+            if used_rc and generated_roundcube
             else generated_standard
         )
+    else:
+        chosen = generated_standard
+
+    if deploy_mode == "merge":
         merged = merge_sieve_scripts(
             previous_content, chosen, position=position
         )
         final_content = merged.merged_text
     else:
-        final_content = generated_standard
+        final_content = chosen
 
     check_res = client.check_script(final_content)
     byte_len = len(final_content.encode("utf-8"))

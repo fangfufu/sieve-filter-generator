@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
+from PySide6.QtGui import QBrush, QColor
 
 from sieve_filter_generator.session import RuleMetrics
 
@@ -116,6 +117,8 @@ class RuleTableModel(QAbstractTableModel):
             if col == 6:
                 caps = sorted(item.rule.test.required_capabilities())
                 return ", ".join(caps) if caps else "core"
+        if role == Qt.ItemDataRole.ForegroundRole and item.ham_fp_hits > 0:
+            return QBrush(QColor("#c62828"))
         if role == Qt.ItemDataRole.TextAlignmentRole and col in {3, 4, 5}:
             return int(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter

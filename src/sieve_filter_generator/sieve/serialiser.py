@@ -175,7 +175,6 @@ def factor_tests(tests: tuple[SieveTest, ...]) -> tuple[SieveTest, ...]:
     header_groups: OrderedDict[_HeaderSig, list[str]] = OrderedDict()
     address_groups: OrderedDict[_AddressSig, list[str]] = OrderedDict()
     body_groups: OrderedDict[_BodySig, list[str]] = OrderedDict()
-    exists_keys: list[str] = []
     other: list[SieveTest] = []
 
     for test in tests:
@@ -205,9 +204,9 @@ def factor_tests(tests: tuple[SieveTest, ...]) -> tuple[SieveTest, ...]:
                 test.relational_op,
             )
             body_groups.setdefault(body_sig, []).extend(test.keys)
-        elif isinstance(test, ExistsTest):
-            exists_keys.extend(test.headers)
-        else:
+        elif test not in other:
+            # ExistsTest(["A", "B"]) means A AND B in RFC 5228 §5.5, so never
+            # merge distinct top-level ExistsTest nodes inside anyof.
             other.append(test)
 
     factored: list[SieveTest] = []
@@ -234,8 +233,6 @@ def factor_tests(tests: tuple[SieveTest, ...]) -> tuple[SieveTest, ...]:
                 relational_op=h_sig[3],
             )
         )
-    if exists_keys:
-        factored.append(ExistsTest(headers=tuple(dict.fromkeys(exists_keys))))
     for b_sig, keys in body_groups.items():
         deduped = tuple(dict.fromkeys(keys))
         factored.append(

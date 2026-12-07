@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from sieve_filter_generator.features.user_features import UserSieveFeature
 from sieve_filter_generator.ingest.hygiene import (
     SelfAddresses,
     TrustedCorrespondents,
@@ -23,6 +24,7 @@ PredicateCategory = Literal[
     "body",
     "url",
     "safe_guard",
+    "user_feature",
 ]
 
 
@@ -56,6 +58,7 @@ class MiningContext:
     trusted: TrustedCorrespondents
     min_support: int = 3
     max_candidates_per_miner: int = 250
+    user_features: tuple[UserSieveFeature, ...] = ()
 
 
 def mine_all_predicates(
@@ -65,6 +68,9 @@ def mine_all_predicates(
     from sieve_filter_generator.features.domains import mine_domain_predicates
     from sieve_filter_generator.features.headers import mine_header_predicates
     from sieve_filter_generator.features.patterns import mine_pattern_predicates
+    from sieve_filter_generator.features.user_features import (
+        mine_user_feature_predicates,
+    )
 
     raw_spam: list[CandidatePredicate] = []
     raw_guards: list[CandidatePredicate] = []
@@ -73,6 +79,7 @@ def mine_all_predicates(
         mine_domain_predicates,
         mine_header_predicates,
         mine_pattern_predicates,
+        mine_user_feature_predicates,
     ):
         spam_cands, guard_cands = miner(ctx)
         raw_spam.extend(spam_cands)

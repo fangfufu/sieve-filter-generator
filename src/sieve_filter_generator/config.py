@@ -61,6 +61,10 @@ class Profile:
     sieve_deploy_mode: str = "merge"
     sieve_script_name: str = "sieve-filter-generator"
     sieve_merge_position: str = "top"
+    sieve_deploy_format: str = "auto"
+    custom_rules: list[dict[str, Any]] = field(default_factory=list)
+    user_features: list[dict[str, Any]] = field(default_factory=list)
+    fp_confirm_threshold: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Profile:

@@ -64,3 +64,4 @@ class CandidateRule:
     ham_count: int
     complexity_cost: float
     depth: int = 1
+    is_custom: bool = False

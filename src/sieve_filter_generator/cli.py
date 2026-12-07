@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import socket
 import ssl
 import sys
 from datetime import date
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from sieve_filter_generator.config import (
     get_imap_password,
     get_sieve_password,
 )
 from sieve_filter_generator.deploy import (
+    DeployFormat,
     DeployMode,
     ImapSweeper,
     ManageSieveClient,
@@ -28,12 +30,19 @@ from sieve_filter_generator.deploy import (
     prepare_deployment,
     probe_managesieve_capabilities,
 )
+from sieve_filter_generator.features.user_features import UserSieveFeature
 from sieve_filter_generator.ingest import (
     ImapClient,
     ImapConfig,
     NormalisedMessage,
     load_local_corpus,
 )
+from sieve_filter_generator.learner.crafter import (
+    evaluate_draft_rule,
+    suggest_fp_fixes,
+)
+from sieve_filter_generator.learner.escaped import analyse_escaped_spam
+from sieve_filter_generator.learner.optimiser import OptimiserConfig
 from sieve_filter_generator.learner.validator import (
     PipelineConfig,
     run_induction_pipeline,
@@ -44,13 +53,19 @@ from sieve_filter_generator.reporting import (
     verify_script_against_corpora,
     verify_session_with_simulator,
 )
+from sieve_filter_generator.session import WorkbenchSession, build_actions
 from sieve_filter_generator.sieve.capabilities import (
     SUPPORTED_EXTENSIONS,
     CapabilitySet,
     parse_managesieve_capabilities,
 )
-from sieve_filter_generator.sieve.parser import parse_script
+from sieve_filter_generator.sieve.parser import (
+    SieveParseError,
+    parse_script,
+    parse_test,
+)
 from sieve_filter_generator.sieve.serialiser import OutputFormat
+from sieve_filter_generator.sieve.simulator import execute_script
 
 
 def probe_managesieve(host: str, port: int = 4190, timeout: float = 8.0) -> str:
@@ -388,6 +403,10 @@ def _deploy_to_server(
     no_activate = getattr(args, "sieve_no_activate", False) or getattr(
         args, "no_activate", False
     )
+    deploy_fmt = cast(
+        DeployFormat,
+        getattr(args, "deploy_format", "auto") or "auto",
+    )
     dry_run = getattr(args, "sieve_dry_run", False) or getattr(
         args, "dry_run", False
     )
@@ -398,6 +417,7 @@ def _deploy_to_server(
             generated_standard=std_text,
             generated_roundcube=rc_text,
             deploy_mode=mode,
+            deploy_format=deploy_fmt,
             script_name=script_name,
             position=position,
         )
@@ -511,6 +531,64 @@ def _cmd_list_folders(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_user_features(
+    args: argparse.Namespace,
+) -> tuple[UserSieveFeature, ...]:
+    features: list[UserSieveFeature] = []
+    fpath = getattr(args, "detection_features", "")
+    if fpath:
+        raw = json.loads(Path(fpath).read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    features.append(UserSieveFeature.from_dict(item))
+    for idx, expr in enumerate(getattr(args, "suggest_feature", [])):
+        features.append(
+            UserSieveFeature(
+                feature_id=f"cli_feat_{idx}",
+                description=expr,
+                sieve_test=expr,
+                role="spam",
+            )
+        )
+    for idx, expr in enumerate(getattr(args, "suggest_guard", [])):
+        features.append(
+            UserSieveFeature(
+                feature_id=f"cli_guard_{idx}",
+                description=expr,
+                sieve_test=expr,
+                role="safe_guard",
+            )
+        )
+    return tuple(features)
+
+
+def _load_custom_rules(args: argparse.Namespace) -> tuple[dict[str, Any], ...]:
+    cpath = getattr(args, "custom_rules", "")
+    if not cpath:
+        return ()
+    raw = json.loads(Path(cpath).read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        return tuple(item for item in raw if isinstance(item, dict))
+    return ()
+
+
+def _print_escaped_report(
+    session: WorkbenchSession, limit: int, *, stream: Any
+) -> None:
+    items, groups = analyse_escaped_spam(session)
+    stream.write(
+        f"\nEscaped spam: {len(items)}/{len(session.spam)} "
+        f"({len(groups)} campaign group(s))\n"
+    )
+    for grp in groups[:limit]:
+        stream.write(
+            f"  - [{len(grp.spam_indices):3d}] {grp.campaign_key} "
+            f"({grp.from_domain or '-'}) | {grp.top_reason} | "
+            f"{grp.sample_subject[:55]}\n"
+        )
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     caps = _resolve_capabilities(args)
     spam, ham, sent = _load_corpora(args, include_body=caps.has("body"))
@@ -532,6 +610,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         cv_folds=args.cv_folds,
         ignore_upstream_spam_headers=args.ignore_upstream_spam_headers,
         leaked_spam_uids=frozenset(args.exclude_ham_id),
+        user_features=_load_user_features(args),
+        custom_rules=_load_custom_rules(args),
     )
     session = run_induction_pipeline(
         spam,
@@ -549,6 +629,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         sys.stdout.write(sieve_text)
 
     sys.stderr.write(format_audit_report(session, audit))
+    if args.show_escaped:
+        _print_escaped_report(
+            session, args.escaped_limit, stream=sys.stderr
+        )
     if args.emit_visual_guide:
         script = session.build_sieve_script(output_format=fmt)
         sys.stderr.write("\n" + format_visual_guide(script))
@@ -587,6 +671,63 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     print(f"Ham false positives: {audit.ham_fp}/{audit.total_ham}")
     if audit.fp_uids:
         print("FP UIDs:", ", ".join(audit.fp_uids[:20]))
+    if getattr(args, "show_escaped", False):
+        escaped = [
+            m
+            for m in spam
+            if not execute_script(script, m.to_sieve_view()).matched
+        ]
+        print(f"Escaped spam: {len(escaped)}/{len(spam)}")
+        for msg in escaped[: getattr(args, "escaped_limit", 25)]:
+            from_val = msg.headers.get("from", ("",))[0]
+            print(f"  - {msg.uid} | {from_val} | {msg.subject()[:55]}")
+    return 0
+
+
+def _cmd_test_rule(args: argparse.Namespace) -> int:
+    try:
+        test = parse_test(args.test)
+    except SieveParseError as exc:
+        print(f"Sieve syntax error: {exc}", file=sys.stderr)
+        return 2
+    caps = _resolve_capabilities(args)
+    spam, ham, _ = _load_corpora(args, include_body=caps.has("body"))
+    if not spam or not ham:
+        print(
+            "Error: both spam and ham corpora must be non-empty.",
+            file=sys.stderr,
+        )
+        return 2
+    session = WorkbenchSession(
+        spam=spam,
+        ham=ham,
+        capabilities=caps,
+        candidates=[],
+        selected_rules=[],
+        actions=build_actions(capabilities=caps),
+        optimiser_config=OptimiserConfig(),
+    )
+    report = evaluate_draft_rule(session, test)
+    print(f"Spam hits: {len(report.total_spam_hits)}/{len(spam)}")
+    print(f"Ham false positives: {len(report.ham_fp_indices)}/{len(ham)}")
+    req = ", ".join(sorted(report.required_capabilities)) or "core"
+    print(f"Required extensions: {req}")
+    for warn in report.warnings:
+        print(f"Warning: {warn}")
+    for idx in report.ham_fp_indices[:15]:
+        msg = ham[idx]
+        from_val = msg.headers.get("from", ("",))[0]
+        print(f"  FP: {msg.uid} | {from_val} | {msg.subject()[:55]}")
+    if report.ham_fp_indices:
+        fixes = suggest_fp_fixes(session, report, max_fixes=5)
+        if fixes:
+            print("Suggested fixes:")
+            for fix in fixes:
+                print(
+                    f"  - {fix.description} "
+                    f"(escaped={fix.resulting_escaped_gain}, "
+                    f"fp={fix.resulting_ham_fp})"
+                )
     return 0
 
 
@@ -623,11 +764,22 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--cv-folds", type=int, default=5)
     gen.add_argument("--ignore-upstream-spam-headers", action="store_true")
     gen.add_argument("--exclude-ham-id", action="append", default=[])
+    gen.add_argument("--show-escaped", action="store_true")
+    gen.add_argument("--escaped-limit", type=int, default=25)
+    gen.add_argument("--custom-rules", default="")
+    gen.add_argument("--detection-features", default="")
+    gen.add_argument("--suggest-feature", action="append", default=[])
+    gen.add_argument("--suggest-guard", action="append", default=[])
     gen.add_argument("--output", "-o", default="")
     gen.add_argument("--deploy", action="store_true")
     _add_managesieve_args(gen, required=False)
     gen.add_argument(
         "--sieve-mode", choices=["merge", "standalone"], default="merge"
+    )
+    gen.add_argument(
+        "--deploy-format",
+        choices=["auto", "standard", "roundcube"],
+        default="auto",
     )
     gen.add_argument(
         "--sieve-script-name", default="sieve-filter-generator"
@@ -640,7 +792,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("evaluate", help="Evaluate an existing .sieve script.")
     ev.add_argument("--script", required=True)
+    ev.add_argument("--show-escaped", action="store_true")
+    ev.add_argument("--escaped-limit", type=int, default=25)
     _add_corpus_args(ev)
+
+    tr = sub.add_parser(
+        "test-rule", help="Evaluate a single RFC 5228 Sieve test expression."
+    )
+    tr.add_argument("--test", required=True, help="Sieve test expression.")
+    tr.add_argument("--extensions", default=None)
+    tr.add_argument("--enable-extensions", default=None)
+    tr.add_argument("--disable-extensions", default=None)
+    tr.add_argument("--sieve-capabilities", default=None)
+    _add_corpus_args(tr)
 
     lf = sub.add_parser("list-folders", help="List IMAP folders (read-only).")
     lf.add_argument("--imap-host", required=True)
@@ -720,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_generate(args)
     if args.command == "evaluate":
         return _cmd_evaluate(args)
+    if args.command == "test-rule":
+        return _cmd_test_rule(args)
     if args.command == "gui":
         from sieve_filter_generator.gui.app import main as gui_main
 

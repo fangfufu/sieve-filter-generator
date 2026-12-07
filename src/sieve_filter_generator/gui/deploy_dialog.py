@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QInputDialog,
@@ -18,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from sieve_filter_generator.deploy import (
+    DeployFormat,
     DeploymentOutcome,
     DeploymentPlan,
     DeployMode,
@@ -43,6 +47,7 @@ class DeployDialog(QDialog):
         generated_standard: str,
         generated_roundcube: str,
         deploy_mode: DeployMode,
+        deploy_format: DeployFormat = "auto",
         script_name: str,
         position: MergePosition,
         backup_store: ScriptBackupStore | None = None,
@@ -53,6 +58,11 @@ class DeployDialog(QDialog):
         self.resize(780, 560)
 
         self._config = config
+        self._generated_standard = generated_standard
+        self._generated_roundcube = generated_roundcube
+        self._deploy_mode: DeployMode = deploy_mode
+        self._script_name = script_name
+        self._position: MergePosition = position
         self._backup_store = backup_store or ScriptBackupStore()
         self._plan: DeploymentPlan | None = None
         self._prep_worker: ManageSievePrepareWorker | None = None
@@ -66,6 +76,20 @@ class DeployDialog(QDialog):
         )
         self._status_lbl.setWordWrap(True)
         layout.addWidget(self._status_lbl)
+
+        fmt_row = QHBoxLayout()
+        fmt_row.addWidget(QLabel("Upload Format:"))
+        self._format_combo = QComboBox(self)
+        self._format_combo.addItem("Auto (match remote)", "auto")
+        self._format_combo.addItem("Standard (.sieve)", "standard")
+        self._format_combo.addItem("Roundcube (# rule:[...])", "roundcube")
+        fmt_idx = self._format_combo.findData(deploy_format)
+        if fmt_idx >= 0:
+            self._format_combo.setCurrentIndex(fmt_idx)
+        self._format_combo.currentIndexChanged.connect(self._prepare_plan)
+        fmt_row.addWidget(self._format_combo)
+        fmt_row.addStretch(1)
+        layout.addLayout(fmt_row)
 
         self._check_lbl = QLabel("CHECKSCRIPT: Pending...")
         layout.addWidget(self._check_lbl)
@@ -99,13 +123,23 @@ class DeployDialog(QDialog):
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
 
+        self._prepare_plan()
+
+    def _prepare_plan(self) -> None:
+        self._apply_btn.setEnabled(False)
+        self._status_lbl.setText(
+            f"Preparing deployment for "
+            f"{self._config.host}:{self._config.port}..."
+        )
+        fmt = cast(DeployFormat, self._format_combo.currentData())
         self._prep_worker = ManageSievePrepareWorker(
-            config,
-            generated_standard=generated_standard,
-            generated_roundcube=generated_roundcube,
-            deploy_mode=deploy_mode,
-            script_name=script_name,
-            position=position,
+            self._config,
+            generated_standard=self._generated_standard,
+            generated_roundcube=self._generated_roundcube,
+            deploy_mode=self._deploy_mode,
+            deploy_format=fmt,
+            script_name=self._script_name,
+            position=self._position,
         )
         self._prep_worker.plan_ready.connect(self._on_plan_ready)
         self._prep_worker.error.connect(self._on_error)

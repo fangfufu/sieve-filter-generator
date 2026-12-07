@@ -21,6 +21,7 @@ from sieve_filter_generator.deploy.merger import (
     merge_sieve_scripts,
 )
 from sieve_filter_generator.deploy.service import (
+    DeployFormat,
     DeploymentOutcome,
     DeploymentPlan,
     DeployMode,
@@ -37,6 +38,7 @@ __all__ = [
     "BEGIN_MARKER",
     "BackupEntry",
     "CheckResult",
+    "DeployFormat",
     "DeployMode",
     "DeploymentOutcome",
     "DeploymentPlan",

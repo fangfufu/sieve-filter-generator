@@ -51,8 +51,13 @@ def _greedy_fallback(
     spam_weights: np.ndarray,
     active_ham_mask: Bitset,
     cfg: OptimiserConfig,
+    initial_covered_spam: Bitset | None = None,
 ) -> list[CandidateRule]:
-    covered_spam = empty_bitset(n_spam)
+    covered_spam = (
+        initial_covered_spam.copy()
+        if initial_covered_spam is not None
+        else empty_bitset(n_spam)
+    )
     covered_ham = empty_bitset(n_ham)
     selected: list[CandidateRule] = []
     remaining = list(eligible)
@@ -95,47 +100,57 @@ def solve_rule_selection(
     n_ham: int,
     spam_weights: np.ndarray | None = None,
     ignored_ham_indices: frozenset[int] = frozenset(),
+    covered_spam_indices: frozenset[int] = frozenset(),
     config: OptimiserConfig | None = None,
 ) -> list[CandidateRule]:
     """Select an optimal, non-redundant subset of *candidates* via HiGHS."""
     cfg = config or OptimiserConfig()
-    if not candidates or n_spam == 0:
+    if not candidates or n_spam == 0 or cfg.max_rules <= 0:
         return []
 
     weights = (
-        spam_weights
+        spam_weights.copy()
         if spam_weights is not None
         else np.ones(n_spam, dtype=np.float64)
     )
+    if covered_spam_indices:
+        for idx in covered_spam_indices:
+            if 0 <= idx < n_spam:
+                weights[idx] = 0.0
 
     # Build mask of ham indices that are NOT ignored (1 = active ham).
     active_ham_indices = frozenset(range(n_ham)) - ignored_ham_indices
     from sieve_filter_generator.learner.matrix import bits_from_indices
 
     active_ham_mask = bits_from_indices(active_ham_indices, n_ham)
+    covered_spam_mask = bits_from_indices(covered_spam_indices, n_spam)
+    uncovered_mask = ~covered_spam_mask
 
-    # Pre-filter candidates by effective ham FP count.
+    # Pre-filter candidates by effective ham FP count and uncovered spam.
     eligible: list[CandidateRule] = []
     eff_ham_hits: list[tuple[int, ...]] = []
+    uncovered_counts: list[int] = []
     for rule in candidates:
         masked_ham = rule.ham_bits & active_ham_mask
         h_cnt = bitset_popcount(masked_ham)
         if h_cnt > cfg.max_fp:
             continue
-        if rule.spam_count == 0:
+        uncov_cnt = bitset_popcount(rule.spam_bits & uncovered_mask)
+        if uncov_cnt == 0:
             continue
         eligible.append(rule)
         eff_ham_hits.append(indices_from_bits(masked_ham, n_ham))
+        uncovered_counts.append(uncov_cnt)
 
     if not eligible:
         return []
 
     # Sort deterministically and cap pool size for fast MILP.
     eligible_pairs = sorted(
-        zip(eligible, eff_ham_hits, strict=True),
-        key=lambda pair: (
-            pair[0].spam_count - cfg.fp_penalty * len(pair[1]),
-            -pair[0].complexity_cost,
+        zip(eligible, eff_ham_hits, uncovered_counts, strict=True),
+        key=lambda item: (
+            item[2] - cfg.fp_penalty * len(item[1]),
+            -item[0].complexity_cost,
         ),
         reverse=True,
     )[:600]
@@ -228,7 +243,13 @@ def solve_rule_selection(
 
     if res.x is None or not res.success:
         return _greedy_fallback(
-            eligible, n_spam, n_ham, weights, active_ham_mask, cfg
+            eligible,
+            n_spam,
+            n_ham,
+            weights,
+            active_ham_mask,
+            cfg,
+            initial_covered_spam=covered_spam_mask,
         )
 
     selected = [

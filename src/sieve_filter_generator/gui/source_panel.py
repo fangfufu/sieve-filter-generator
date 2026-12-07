@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -38,12 +38,14 @@ from sieve_filter_generator.config import (
     set_sieve_password,
 )
 from sieve_filter_generator.deploy import (
+    DeployFormat,
     DeployMode,
     ManageSieveCapabilities,
     ManageSieveConfig,
     MergePosition,
     TlsMode,
 )
+from sieve_filter_generator.features.user_features import UserSieveFeature
 from sieve_filter_generator.gui.worker import (
     FolderListWorker,
     InductionJobSpec,
@@ -63,6 +65,7 @@ class SourceConfigPanel(QWidget):
 
     generate_requested = Signal(object)
     cancel_requested = Signal()
+    user_features_loaded = Signal(list)
 
     def __init__(
         self,
@@ -74,6 +77,9 @@ class SourceConfigPanel(QWidget):
         self._folder_worker: FolderListWorker | None = None
         self._probe_worker: ManageSieveProbeWorker | None = None
         self._leaked_spam_ids: list[str] = []
+        self._custom_rules: list[dict[str, Any]] = []
+        self._user_features: list[UserSieveFeature] = []
+        self._fp_confirm_threshold: int | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -231,6 +237,12 @@ class SourceConfigPanel(QWidget):
         self._sieve_merge_pos = QComboBox()
         self._sieve_merge_pos.addItem("Top (after require)", "top")
         self._sieve_merge_pos.addItem("Bottom (end of script)", "bottom")
+        self._sieve_deploy_format = QComboBox()
+        self._sieve_deploy_format.addItem("Auto (match remote)", "auto")
+        self._sieve_deploy_format.addItem("Standard (.sieve)", "standard")
+        self._sieve_deploy_format.addItem(
+            "Roundcube (# rule:[...])", "roundcube"
+        )
 
         form.addRow("Host:", self._sieve_host)
         form.addRow("Port:", self._sieve_port)
@@ -239,6 +251,7 @@ class SourceConfigPanel(QWidget):
         form.addRow("Password:", self._sieve_pw)
         form.addRow("", self._remember_sieve_pw_cb)
         form.addRow("Deploy mode:", self._sieve_deploy_mode)
+        form.addRow("Upload format:", self._sieve_deploy_format)
         form.addRow("Script name:", self._sieve_script_name)
         form.addRow("Merge position:", self._sieve_merge_pos)
         return box
@@ -334,6 +347,18 @@ class SourceConfigPanel(QWidget):
         """Store triaged leaked-spam UIDs for profile persistence."""
         self._leaked_spam_ids = list(uids)
 
+    def set_custom_rules(self, specs: list[dict[str, Any]]) -> None:
+        """Store custom rule specs for profile persistence."""
+        self._custom_rules = list(specs)
+
+    def set_user_features(self, features: list[UserSieveFeature]) -> None:
+        """Store user detection features for profile persistence & next run."""
+        self._user_features = list(features)
+
+    def set_fp_confirm_threshold(self, threshold: int | None) -> None:
+        """Store FP confirmation threshold for profile persistence."""
+        self._fp_confirm_threshold = threshold
+
     def _add_local_dir(self, target: QListWidget) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Mail Folder")
         if folder:
@@ -393,6 +418,12 @@ class SourceConfigPanel(QWidget):
             MergePosition, self._sieve_merge_pos.currentData() or "top"
         )
         return cfg, mode, script_name, pos
+
+    def managesieve_deploy_format(self) -> DeployFormat:
+        """Return selected ManageSieve upload format."""
+        return cast(
+            DeployFormat, self._sieve_deploy_format.currentData() or "auto"
+        )
 
     def imap_sweep_settings(
         self,
@@ -557,6 +588,9 @@ class SourceConfigPanel(QWidget):
             cv_folds=self._cv_folds_spin.value(),
             ignore_upstream_spam_headers=self._ignore_spam_hdrs_cb.isChecked(),
             leaked_spam_uids=frozenset(self._leaked_spam_ids),
+            user_features=tuple(self._user_features),
+            custom_rules=tuple(self._custom_rules),
+            fp_confirm_threshold=self._fp_confirm_threshold,
         )
         spec = InductionJobSpec(
             source_mode=mode,
@@ -659,6 +693,17 @@ class SourceConfigPanel(QWidget):
         pos_idx = self._sieve_merge_pos.findData(prof.sieve_merge_position)
         if pos_idx >= 0:
             self._sieve_merge_pos.setCurrentIndex(pos_idx)
+        fmt_idx = self._sieve_deploy_format.findData(prof.sieve_deploy_format)
+        if fmt_idx >= 0:
+            self._sieve_deploy_format.setCurrentIndex(fmt_idx)
+        self._custom_rules = list(prof.custom_rules)
+        self._fp_confirm_threshold = prof.fp_confirm_threshold
+        self._user_features = [
+            UserSieveFeature.from_dict(item)
+            for item in prof.user_features
+            if isinstance(item, dict)
+        ]
+        self.user_features_loaded.emit(list(self._user_features))
 
     def _on_save_profile(self) -> None:
         current = self._profile_combo.currentText().strip()
@@ -727,6 +772,12 @@ class SourceConfigPanel(QWidget):
             sieve_merge_position=str(
                 self._sieve_merge_pos.currentData() or "top"
             ),
+            sieve_deploy_format=str(
+                self._sieve_deploy_format.currentData() or "auto"
+            ),
+            custom_rules=list(self._custom_rules),
+            user_features=[f.to_dict() for f in self._user_features],
+            fp_confirm_threshold=self._fp_confirm_threshold,
         )
         self._store.save(prof)
         self._refresh_profile_combo(clean)
