@@ -376,8 +376,9 @@ def _collect_raw_signals(
                 )
 
         # 5. Body URLs & salient tokens (if body capability enabled)
-        if allow_body and msg.body_text:
-            for match in _URL_HOST_RE.findall(msg.body_text):
+        body_for_urls = msg.body_raw or msg.body_text
+        if allow_body and body_for_urls:
+            for match in _URL_HOST_RE.findall(body_for_urls):
                 host = match.lower()
                 reg = registrable_domain(host) or host
                 _add(

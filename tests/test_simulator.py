@@ -32,6 +32,8 @@ from sieve_filter_generator.sieve.simulator import (
     SieveEmailView,
     evaluate_test,
     execute_script,
+    explain_script,
+    explain_test,
 )
 
 
@@ -197,3 +199,115 @@ def test_size_and_subaddress_evaluation() -> None:
         )
         is True
     )
+
+
+def test_explain_test_parity_and_evidence_spans() -> None:
+    from sieve_filter_generator.sieve.ast import AnyOfTest, EnvelopeTest
+
+    msg = SieveEmailView(
+        headers={
+            "from": ("Promo <promo@spam.example>",),
+            "subject": ("Urgent Website Offer",),
+            "x-spam-score": ("6.5",),
+            "authentication-results": ("mx.example; spf=fail",),
+        },
+        size_bytes=2048,
+        body_text="Hello, visit https://promo.example for details.",
+        body_raw="<p>Hello, visit https://promo.example for details.</p>",
+        envelope_from="bounce@mailer.spam.example",
+        envelope_to=("alice@myhost.org",),
+    )
+
+    tests = [
+        HeaderTest(
+            headers=("Subject",),
+            keys=("missing", "website"),
+            match_type="contains",
+        ),
+        AddressTest(
+            headers=("From",),
+            keys=("spam.example",),
+            address_part="domain",
+            match_type="is",
+        ),
+        EnvelopeTest(
+            headers=("from",),
+            keys=("mailer.spam.example",),
+            address_part="domain",
+            match_type="is",
+        ),
+        BodyTest(
+            keys=("promo.example",),
+            transform="text",
+            match_type="contains",
+        ),
+        BodyTest(
+            keys=("<p>Hello",),
+            transform="raw",
+            match_type="contains",
+        ),
+        ExistsTest(headers=("X-Spam-Score",)),
+        SizeTest(over=True, limit_bytes=1024),
+        AllOfTest(
+            tests=(
+                HeaderTest(
+                    headers=("X-Spam-Score",),
+                    keys=("5",),
+                    match_type="value",
+                    comparator="i;ascii-numeric",
+                    relational_op="ge",
+                ),
+                NotTest(
+                    HeaderTest(
+                        headers=("Authentication-Results",),
+                        keys=("dkim=pass",),
+                        match_type="contains",
+                    )
+                ),
+            )
+        ),
+        AnyOfTest(
+            tests=(
+                HeaderTest(
+                    headers=("Subject",),
+                    keys=("nope",),
+                    match_type="contains",
+                ),
+                BodyTest(
+                    keys=("visit https://promo.example",),
+                    transform="text",
+                    match_type="contains",
+                ),
+            )
+        ),
+    ]
+
+    for test in tests:
+        expl = explain_test(test, msg)
+        assert expl.matched == evaluate_test(test, msg)
+        assert expl.matched is True
+        clauses = expl.winning_clauses()
+        assert clauses
+
+    subj_expl = explain_test(tests[0], msg)
+    ev = subj_expl.winning_clauses()[0]
+    assert ev.header_name == "subject"
+    assert ev.matched_key == "website"
+    assert ev.span == (7, 14)
+
+    body_expl = explain_test(tests[3], msg)
+    bev = body_expl.winning_clauses()[0]
+    assert bev.body_field == "text"
+    assert bev.span is not None
+    assert msg.body_text[bev.span[0] : bev.span[1]] == "promo.example"
+
+    script = build_script(
+        tuple(tests[:2]),
+        (FileIntoAction("Junk"), StopAction()),
+        output_format="roundcube",
+    )
+    trace = explain_script(script, msg)
+    assert trace.matched is True
+    assert trace.matched_rules == ("AutoSpam: Indicators",)
+    assert len(trace.rule_traces) == 1
+    assert trace.rule_traces[0].explanation.winning_clauses()

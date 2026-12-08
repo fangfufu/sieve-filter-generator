@@ -20,7 +20,10 @@ from sieve_filter_generator.ingest.hygiene import (
     SelfAddresses,
     TrustedCorrespondents,
 )
-from sieve_filter_generator.ingest.normaliser import NormalisedMessage
+from sieve_filter_generator.ingest.normaliser import (
+    CorpusLabel,
+    NormalisedMessage,
+)
 from sieve_filter_generator.learner.conjunctions import synthesise_candidates
 from sieve_filter_generator.learner.matrix import (
     Bitset,
@@ -52,7 +55,13 @@ from sieve_filter_generator.sieve.serialiser import (
     build_script,
     serialise_script,
 )
-from sieve_filter_generator.sieve.simulator import evaluate_test
+from sieve_filter_generator.sieve.simulator import (
+    ScriptExecutionTrace,
+    TestExplanation,
+    evaluate_test,
+    explain_script,
+    explain_test,
+)
 
 if TYPE_CHECKING:
     from sieve_filter_generator.learner.validator import PipelineConfig
@@ -67,6 +76,18 @@ class RuleMetrics:
     spam_hits: int
     exclusive_spam_hits: int
     ham_fp_hits: int
+
+
+@dataclass(frozen=True, slots=True)
+class RuleMatchAttribution:
+    """Per-rule evaluation outcome and evidence for a single message."""
+
+    rule: CandidateRule
+    enabled: bool
+    simulator_matched: bool
+    bitset_matched: bool | None
+    drift: bool
+    explanation: TestExplanation
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,3 +550,61 @@ class WorkbenchSession:
             standard_bytes=len(std_text.encode("utf-8")),
             roundcube_bytes=len(rc_text.encode("utf-8")),
         )
+
+    @staticmethod
+    def _bitset_has_index(bits: Bitset, index: int) -> bool:
+        word_idx = index >> 6
+        if word_idx < 0 or word_idx >= int(bits.size):
+            return False
+        mask = np.uint64(1 << (index & 63))
+        return bool(bits[word_idx] & mask)
+
+    def explain_message(
+        self,
+        msg: NormalisedMessage,
+        *,
+        corpus_label: CorpusLabel | None = None,
+        corpus_index: int | None = None,
+        include_inactive: bool = False,
+    ) -> list[RuleMatchAttribution]:
+        """Return per-rule match explanations for *msg*."""
+        view = msg.to_sieve_view()
+        rules = (
+            self.all_display_rules()
+            if include_inactive
+            else self.active_rules()
+        )
+        out: list[RuleMatchAttribution] = []
+        for rule in rules:
+            enabled = rule.rule_id in self.active_rule_ids
+            expl = explain_test(rule.test, view)
+            bitset_hit: bool | None = None
+            if corpus_index is not None and corpus_label is not None:
+                bits = (
+                    rule.spam_bits
+                    if corpus_label == "spam"
+                    else rule.ham_bits
+                )
+                bitset_hit = self._bitset_has_index(bits, corpus_index)
+            drift = bitset_hit is not None and bitset_hit != expl.matched
+            out.append(
+                RuleMatchAttribution(
+                    rule=rule,
+                    enabled=enabled,
+                    simulator_matched=expl.matched,
+                    bitset_matched=bitset_hit,
+                    drift=drift,
+                    explanation=expl,
+                )
+            )
+        return out
+
+    def explain_script_for_message(
+        self,
+        msg: NormalisedMessage,
+        *,
+        output_format: OutputFormat = "roundcube",
+    ) -> ScriptExecutionTrace:
+        """Trace the compiled SieveScript against *msg*."""
+        script = self.build_sieve_script(output_format=output_format)
+        return explain_script(script, msg.to_sieve_view())

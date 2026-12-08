@@ -129,7 +129,7 @@ class NormalisedMessage:
         return SieveEmailView(
             headers=self.headers,
             size_bytes=self.size_bytes,
-            body_text=self.body_text,
+            body_text=self.body_raw or self.body_text,
             body_raw=self.body_raw,
         )
 

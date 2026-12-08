@@ -28,7 +28,7 @@ from sieve_filter_generator.sieve.ast import (
     SieveAction,
     SieveScript,
 )
-from sieve_filter_generator.sieve.simulator import execute_script
+from sieve_filter_generator.sieve.simulator import explain_script
 
 _UIDVALIDITY_RE = re.compile(rb"UIDVALIDITY\s+(\d+)")
 
@@ -46,6 +46,8 @@ class SweepCandidate:
     target_mailbox: str | None
     flags_to_add: tuple[str, ...]
     is_discard: bool
+    trigger_summary: str = ""
+    match_details: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,9 +194,29 @@ class ImapSweeper:
                         continue
                     if sent_msgs and _sender_is_trusted(msg, trusted):
                         continue
-                    res = execute_script(script, msg.to_sieve_view())
+                    res = explain_script(script, msg.to_sieve_view())
                     if not res.matched:
                         continue
+                    details: list[str] = []
+                    for rt in res.rule_traces:
+                        if not rt.matched:
+                            continue
+                        for ev in rt.explanation.winning_clauses():
+                            clause_lbl = ev.target
+                            if ev.matched_key is not None:
+                                clause_lbl = f"{ev.target}: {ev.matched_key!r}"
+                            if ev.matched_value:
+                                details.append(
+                                    f"[{rt.rule_name}] {clause_lbl} -> "
+                                    f"{ev.matched_value}"
+                                )
+                            else:
+                                details.append(f"[{rt.rule_name}] {clause_lbl}")
+                    first_summary = ""
+                    for rt in res.rule_traces:
+                        if rt.matched:
+                            first_summary = rt.explanation.summary()
+                            break
                     target_mb: str | None = None
                     flags: list[str] = []
                     is_discard = False
@@ -220,6 +242,8 @@ class ImapSweeper:
                             target_mailbox=target_mb,
                             flags_to_add=tuple(dict.fromkeys(flags)),
                             is_discard=is_discard,
+                            trigger_summary=first_summary,
+                            match_details=tuple(details),
                         )
                     )
 

@@ -105,9 +105,9 @@ class ImapSweepDialog(QDialog):
         layout.addWidget(self._progress_bar)
 
         splitter = QSplitter(Qt.Orientation.Vertical, self)
-        self._table = QTableWidget(0, 5, splitter)
+        self._table = QTableWidget(0, 6, splitter)
         self._table.setHorizontalHeaderLabels(
-            ["Apply", "Folder", "UID", "From", "Subject / Target"]
+            ["Apply", "Folder", "UID", "From", "Trigger", "Subject / Target"]
         )
         sweep_hdr = self._table.horizontalHeader()
         sweep_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -210,11 +210,13 @@ class ImapSweepDialog(QDialog):
             self._table.setItem(idx, 2, QTableWidgetItem(cand.imap_uid))
             from_hdr = ", ".join(cand.message.headers.get("from", ()))
             self._table.setItem(idx, 3, QTableWidgetItem(from_hdr))
+            trigger = cand.trigger_summary or ", ".join(cand.matched_rules)
+            self._table.setItem(idx, 4, QTableWidgetItem(trigger))
             dest = cand.target_mailbox or (
                 "DISCARD" if cand.is_discard else "FLAG"
             )
             self._table.setItem(
-                idx, 4, QTableWidgetItem(f"{cand.message.subject()} -> {dest}")
+                idx, 5, QTableWidgetItem(f"{cand.message.subject()} -> {dest}")
             )
         skip_note = (
             f" (skipped target: {', '.join(skipped)})" if skipped else ""
@@ -240,10 +242,15 @@ class ImapSweepDialog(QDialog):
             msg = cand.message
             rules = ", ".join(cand.matched_rules)
             from_hdr = ", ".join(msg.headers.get("from", ()))
+            details_block = (
+                "\n  - " + "\n  - ".join(cand.match_details)
+                if cand.match_details
+                else ""
+            )
             text = (
                 f"From: {from_hdr}\n"
                 f"Subject: {msg.subject()}\n"
-                f"Matched Rules: {rules}\n\n"
+                f"Matched Rules: {rules}{details_block}\n\n"
                 f"{msg.body_text[:4000]}"
             )
             self._preview.setPlainText(text)

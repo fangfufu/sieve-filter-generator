@@ -26,6 +26,9 @@ from sieve_filter_generator.gui.feature_hints_panel import (
     DetectionFeaturesPanel,
 )
 from sieve_filter_generator.gui.inspector import MessageInspectorWidget
+from sieve_filter_generator.gui.message_explorer_panel import (
+    MessageExplorerPanel,
+)
 from sieve_filter_generator.gui.rule_crafter import RuleCrafterDialog
 from sieve_filter_generator.gui.rule_model import RuleTableModel
 from sieve_filter_generator.gui.source_panel import SourceConfigPanel
@@ -167,10 +170,19 @@ class MainWindow(QMainWindow):
             self._on_profile_features_loaded
         )
 
+        self._explorer_panel = MessageExplorerPanel()
+        self._explorer_panel.craft_rule_requested.connect(
+            self._open_rule_crafter
+        )
+        self._explorer_panel.suggest_feature_requested.connect(
+            self._on_send_to_features
+        )
+
         self._work_tabs.addTab(rules_tab, "Active Rules (0)")
         self._work_tabs.addTab(self._triage_panel, "Near-Misses (0)")
         self._work_tabs.addTab(self._escaped_panel, "Escaped Spam (0)")
         self._work_tabs.addTab(self._features_panel, "Detection Features (0)")
+        self._work_tabs.addTab(self._explorer_panel, "Message Explorer (0)")
 
         # Bottom-right: Inspector + Live Sieve Outputs
         bottom_splitter = QSplitter(Qt.Orientation.Horizontal, work_splitter)
@@ -275,9 +287,25 @@ class MainWindow(QMainWindow):
         self._edit_custom_btn.setEnabled(rm.rule.is_custom)
         self._del_custom_btn.setEnabled(rm.rule.is_custom)
         s_idx, h_idx = self._session.matched_indices_for_rule(rm.rule)
-        matched = [self._session.ham[i] for i in h_idx[:20]]
-        matched.extend(self._session.spam[i] for i in s_idx[:30])
-        self._inspector.set_messages(matched)
+        matched = []
+        attrs = []
+        for idx in h_idx[:20]:
+            msg = self._session.ham[idx]
+            matched.append(msg)
+            attrs.append(
+                self._session.explain_message(
+                    msg, corpus_label="ham", corpus_index=idx
+                )
+            )
+        for idx in s_idx[:30]:
+            msg = self._session.spam[idx]
+            matched.append(msg)
+            attrs.append(
+                self._session.explain_message(
+                    msg, corpus_label="spam", corpus_index=idx
+                )
+            )
+        self._inspector.set_messages(matched, attributions=attrs)
 
     def _on_reoptimise_rules(self) -> None:
         if self._session is None:
@@ -443,6 +471,7 @@ class MainWindow(QMainWindow):
         self._triage_panel.set_near_misses(near, self._session.ham)
         escaped_cnt = self._escaped_panel.set_session(self._session)
         self._features_panel.set_session(self._session)
+        explorer_cnt = self._explorer_panel.set_session(self._session)
 
         self._work_tabs.setTabText(
             0, f"Active Rules ({summary.active_rule_count})"
@@ -452,6 +481,9 @@ class MainWindow(QMainWindow):
         self._work_tabs.setTabText(
             3,
             f"Detection Features ({len(self._features_panel.features())})",
+        )
+        self._work_tabs.setTabText(
+            4, f"Message Explorer ({explorer_cnt})"
         )
 
         # Keep SourceConfigPanel profile state in sync.

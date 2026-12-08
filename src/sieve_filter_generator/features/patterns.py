@@ -15,14 +15,29 @@ from sieve_filter_generator.features.base import (
 )
 from sieve_filter_generator.ingest.deduplicator import registrable_domain
 from sieve_filter_generator.sieve.ast import BodyTest, HeaderTest
+from sieve_filter_generator.sieve.simulator import _ascii_lower
 
 _URL_HOST_RE = re.compile(r"https?://([a-z0-9.-]+\.[a-z]{2,})", re.IGNORECASE)
+
+
+def _literal_hit_indices(
+    term_lower: str,
+    corpus_values: list[tuple[str, ...]],
+) -> set[int]:
+    """Return message indices where *term_lower* matches literally."""
+    hits: set[int] = set()
+    for idx, vals in enumerate(corpus_values):
+        if any(term_lower in _ascii_lower(v) for v in vals):
+            hits.add(idx)
+    return hits
 
 
 def _mine_ngrams(
     spam_texts: list[str],
     ham_texts: list[str],
     *,
+    verify_spam: list[tuple[str, ...]],
+    verify_ham: list[tuple[str, ...]],
     min_support: int,
     max_features: int,
     ngram_range: tuple[int, int],
@@ -52,20 +67,18 @@ def _mine_ngrams(
 
     scores, _ = chi2(matrix, labels)
     vocab = vec.get_feature_names_out()
-    n_spam = len(spam_texts)
-    spam_mat = matrix[:n_spam]
-    ham_mat = matrix[n_spam:]
 
     ranked: list[tuple[str, frozenset[int], frozenset[int], float]] = []
     for col_idx, term in enumerate(vocab):
-        # Require term to be substring-safe and reasonably specific.
+        # Require term to be substring-safe and verify literal Sieve match.
         term_str = str(term)
         if len(term_str) < 4:
             continue
-        s_rows = set(spam_mat[:, col_idx].nonzero()[0].tolist())
+        term_lower = _ascii_lower(term_str)
+        s_rows = _literal_hit_indices(term_lower, verify_spam)
         if len(s_rows) < min_support:
             continue
-        h_rows = set(ham_mat[:, col_idx].nonzero()[0].tolist())
+        h_rows = _literal_hit_indices(term_lower, verify_ham)
         if len(s_rows) <= len(h_rows):
             continue
         score = float(scores[col_idx]) if not np.isnan(scores[col_idx]) else 0.0
@@ -90,9 +103,13 @@ def mine_pattern_predicates(
     # 1. Subject n-grams (always available via core RFC 5228 `header`)
     spam_subjects = [m.subject() for m in ctx.spam]
     ham_subjects = [m.subject() for m in ctx.ham]
+    verify_spam_subj = [m.headers.get("subject", ()) for m in ctx.spam]
+    verify_ham_subj = [m.headers.get("subject", ()) for m in ctx.ham]
     subj_terms = _mine_ngrams(
         spam_subjects,
         ham_subjects,
+        verify_spam=verify_spam_subj,
+        verify_ham=verify_ham_subj,
         min_support=ctx.min_support,
         max_features=ctx.max_candidates_per_miner // 2,
         ngram_range=(1, 3),
@@ -117,9 +134,13 @@ def mine_pattern_predicates(
     if ctx.capabilities.has("body"):
         spam_bodies = [m.body_text for m in ctx.spam]
         ham_bodies = [m.body_text for m in ctx.ham]
+        raw_spam_bodies = [m.body_raw or m.body_text for m in ctx.spam]
+        raw_ham_bodies = [m.body_raw or m.body_text for m in ctx.ham]
         body_terms = _mine_ngrams(
             spam_bodies,
             ham_bodies,
+            verify_spam=[(b,) for b in raw_spam_bodies],
+            verify_ham=[(b,) for b in raw_ham_bodies],
             min_support=ctx.min_support,
             max_features=ctx.max_candidates_per_miner // 2,
             ngram_range=(2, 3),
@@ -140,18 +161,24 @@ def mine_pattern_predicates(
                 )
             )
 
-        # Embedded URL registrable domains
+        # Embedded URL registrable domains (verified against raw body text)
         url_spam: dict[str, set[int]] = defaultdict(set)
         url_ham: dict[str, set[int]] = defaultdict(set)
-        for idx, body in enumerate(spam_bodies):
+        raw_spam_lower = [_ascii_lower(b) for b in raw_spam_bodies]
+        raw_ham_lower = [_ascii_lower(b) for b in raw_ham_bodies]
+        for idx, body in enumerate(raw_spam_bodies):
             for host in _URL_HOST_RE.findall(body):
                 reg = registrable_domain(host)
-                if reg and reg not in ctx.self_addresses.domains:
+                if (
+                    reg
+                    and reg not in ctx.self_addresses.domains
+                    and _ascii_lower(reg) in raw_spam_lower[idx]
+                ):
                     url_spam[reg].add(idx)
-        for idx, body in enumerate(ham_bodies):
+        for idx, body in enumerate(raw_ham_bodies):
             for host in _URL_HOST_RE.findall(body):
                 reg = registrable_domain(host)
-                if reg:
+                if reg and _ascii_lower(reg) in raw_ham_lower[idx]:
                     url_ham[reg].add(idx)
 
         for reg, url_s_hits in url_spam.items():

@@ -85,3 +85,61 @@ def test_default_capabilities_mine_body_and_guarded_spam_score() -> None:
     score_test = by_id["x_spam_score_ge:5"].test
     assert isinstance(score_test, AllOfTest)
     assert any(isinstance(child, NotTest) for child in score_test.tests)
+
+
+def test_ngram_literal_verification_blocks_punctuation_and_html_drift() -> None:
+    from sieve_filter_generator.learner.validator import (
+        PipelineConfig,
+        run_induction_pipeline,
+    )
+    from sieve_filter_generator.reporting import verify_session_with_simulator
+
+    spam = []
+    for i in range(4):
+        raw = (
+            f"From: alert{i}@competefor.example\r\n"
+            f"To: alice@myhost.org\r\n"
+            f"Subject: chineselibdems.org update #{i}\r\n"
+            f"Content-Type: text/html; charset=utf-8\r\n\r\n"
+            f"<p>Emails and their contents. This e-Newsletter #{i}.</p>"
+            f"<p><b>free</b> money and guaranteed profit now.</p>"
+        ).encode()
+        spam.append(
+            normalise_email_bytes(raw, uid=f"sp{i}", label="spam", source="s")
+        )
+
+    ham = []
+    for i in range(4):
+        raw = (
+            f"From: friend{i}@partner.org\r\n"
+            f"To: alice@myhost.org\r\n"
+            f"Subject: Weekly notes #{i}\r\n\r\n"
+            f"Let us review the quarterly schedule tomorrow."
+        ).encode()
+        ham.append(
+            normalise_email_bytes(raw, uid=f"hm{i}", label="ham", source="h")
+        )
+
+    ctx = MiningContext(
+        spam=spam,
+        ham=ham,
+        capabilities=CapabilitySet(),
+        self_addresses=SelfAddresses(domains=frozenset({"myhost.org"})),
+        trusted=TrustedCorrespondents(domains=frozenset({"partner.org"})),
+        min_support=3,
+    )
+    cands, _ = mine_all_predicates(ctx)
+    ids = {c.predicate_id for c in cands}
+
+    assert "body:contents this" not in ids
+    assert "subj:chineselibdems org" not in ids
+    assert "body:free money" not in ids
+    assert "body:guaranteed profit" in ids
+
+    session = run_induction_pipeline(
+        spam,
+        ham,
+        config=PipelineConfig(capabilities=CapabilitySet(), cv_folds=2),
+    )
+    audit = verify_session_with_simulator(session, "roundcube")
+    assert audit.drift_count == 0

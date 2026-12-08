@@ -48,7 +48,7 @@ def test_gui_escaped_spam_and_detection_features_tabs(
     win = MainWindow(profile_store=store)
     qtbot.addWidget(win)
 
-    assert win._work_tabs.count() == 4
+    assert win._work_tabs.count() == 5
 
     spam = [
         _msg("s1", "spam", frm="a@bad.test", subj="SpamOne"),
