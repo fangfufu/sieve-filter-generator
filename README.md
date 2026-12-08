@@ -107,6 +107,18 @@ uv run sieve-gen sweep \
   --dry-run
 ```
 
+## Documentation
+
+See the [architecture overview](docs/README.md) for a detailed walkthrough of
+the six-stage induction pipeline:
+
+1. [Ingestion, Deduplication & Hygiene](docs/01-ingestion-and-hygiene.md)
+2. [Campaign-Grouped $k$-Fold Cross-Validation](docs/02-cross-validation.md)
+3. [Atomic Predicate Mining & Capability Gating](docs/03-predicate-mining.md)
+4. [Conjunction Synthesis, Guarding & Pruning](docs/04-conjunction-synthesis.md)
+5. [Global HiGHS MILP Set-Cover Selection](docs/05-milp-optimisation.md)
+6. [AST Factoring, Serialisation & Simulation](docs/06-serialisation-and-simulation.md)
+
 ## Development & Testing
 
 ```bash
