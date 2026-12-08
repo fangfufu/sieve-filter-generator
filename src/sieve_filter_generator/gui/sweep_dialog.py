@@ -109,9 +109,9 @@ class ImapSweepDialog(QDialog):
         self._table.setHorizontalHeaderLabels(
             ["Apply", "Folder", "UID", "From", "Subject / Target"]
         )
-        self._table.horizontalHeader().setSectionResizeMode(
-            4, QHeaderView.ResizeMode.Stretch
-        )
+        sweep_hdr = self._table.horizontalHeader()
+        sweep_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        sweep_hdr.setStretchLastSection(True)
         self._table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )

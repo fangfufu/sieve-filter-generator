@@ -53,9 +53,11 @@ class TriagePanel(QWidget):
             QTableWidget.SelectionBehavior.SelectRows
         )
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self._table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        triage_hdr = self._table.horizontalHeader()
+        triage_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        triage_hdr.setStretchLastSection(True)
+        self._table.setColumnWidth(0, 420)
+        self._table.setColumnWidth(1, 95)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
 
         bottom = QWidget(splitter)

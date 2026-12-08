@@ -121,9 +121,15 @@ class MainWindow(QMainWindow):
         self._rule_view.setSelectionMode(
             QTableView.SelectionMode.SingleSelection
         )
-        self._rule_view.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
-        )
+        rule_hdr = self._rule_view.horizontalHeader()
+        rule_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        rule_hdr.setStretchLastSection(True)
+        self._rule_view.setColumnWidth(0, 55)
+        self._rule_view.setColumnWidth(1, 320)
+        self._rule_view.setColumnWidth(2, 95)
+        self._rule_view.setColumnWidth(3, 80)
+        self._rule_view.setColumnWidth(4, 75)
+        self._rule_view.setColumnWidth(5, 65)
         self._rule_view.selectionModel().selectionChanged.connect(
             self._on_rule_selected
         )

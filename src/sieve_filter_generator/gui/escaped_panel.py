@@ -81,6 +81,9 @@ class EscapedSpamPanel(QWidget):
         self._table.setSelectionMode(
             QTableWidget.SelectionMode.ExtendedSelection
         )
+        tbl_hdr = self._table.horizontalHeader()
+        tbl_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        tbl_hdr.setStretchLastSection(True)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
 
         bottom_split = QSplitter(Qt.Orientation.Horizontal, v_split)
@@ -110,9 +113,13 @@ class EscapedSpamPanel(QWidget):
         self._sig_table.setSelectionMode(
             QTableWidget.SelectionMode.SingleSelection
         )
-        self._sig_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        sig_hdr = self._sig_table.horizontalHeader()
+        sig_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        sig_hdr.setStretchLastSection(True)
+        self._sig_table.setColumnWidth(0, 220)
+        self._sig_table.setColumnWidth(1, 75)
+        self._sig_table.setColumnWidth(2, 85)
+        self._sig_table.setColumnWidth(3, 65)
         self._sig_table.itemSelectionChanged.connect(
             self._on_signal_selection_changed
         )
@@ -154,9 +161,9 @@ class EscapedSpamPanel(QWidget):
             self._table.setHorizontalHeaderLabels(
                 ["Campaign / Domain", "Count", "Sample Subject", "Reason"]
             )
-            self._table.horizontalHeader().setSectionResizeMode(
-                2, QHeaderView.ResizeMode.Stretch
-            )
+            self._table.setColumnWidth(0, 220)
+            self._table.setColumnWidth(1, 70)
+            self._table.setColumnWidth(2, 280)
             self._visible_groups = [
                 g
                 for g in self._groups
@@ -180,9 +187,9 @@ class EscapedSpamPanel(QWidget):
             self._table.setHorizontalHeaderLabels(
                 ["From", "Subject", "Campaign", "Escape Diagnostic"]
             )
-            self._table.horizontalHeader().setSectionResizeMode(
-                1, QHeaderView.ResizeMode.Stretch
-            )
+            self._table.setColumnWidth(0, 200)
+            self._table.setColumnWidth(1, 280)
+            self._table.setColumnWidth(2, 140)
             self._visible_items = [
                 it
                 for it in self._items

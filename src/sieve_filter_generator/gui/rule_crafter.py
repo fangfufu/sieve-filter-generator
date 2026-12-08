@@ -111,9 +111,11 @@ class RuleCrafterDialog(QDialog):
         self._fix_table.setSelectionMode(
             QTableWidget.SelectionMode.SingleSelection
         )
-        self._fix_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        fix_hdr = self._fix_table.horizontalHeader()
+        fix_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        fix_hdr.setStretchLastSection(True)
+        self._fix_table.setColumnWidth(0, 240)
+        self._fix_table.setColumnWidth(1, 80)
         fix_layout.addWidget(self._fix_table, 1)
 
         self._apply_fix_btn = QPushButton("Apply Selected Fix")

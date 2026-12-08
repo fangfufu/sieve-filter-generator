@@ -119,9 +119,15 @@ class DetectionFeaturesPanel(QWidget):
         self._table.setSelectionMode(
             QTableWidget.SelectionMode.SingleSelection
         )
-        self._table.horizontalHeader().setSectionResizeMode(
-            3, QHeaderView.ResizeMode.Stretch
-        )
+        feat_hdr = self._table.horizontalHeader()
+        feat_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        feat_hdr.setStretchLastSection(True)
+        self._table.setColumnWidth(0, 65)
+        self._table.setColumnWidth(1, 170)
+        self._table.setColumnWidth(2, 90)
+        self._table.setColumnWidth(3, 250)
+        self._table.setColumnWidth(4, 75)
+        self._table.setColumnWidth(5, 85)
         self._table.itemChanged.connect(self._on_table_item_changed)
         self._table.itemSelectionChanged.connect(self._update_row_buttons)
         bot_layout.addWidget(self._table, 1)

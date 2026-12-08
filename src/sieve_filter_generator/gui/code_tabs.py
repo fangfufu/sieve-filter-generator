@@ -88,9 +88,9 @@ class CodeOutputTabs(QWidget):
         self._guide_table.setHorizontalHeaderLabels(
             ["Rule", "Match", "Field", "Operator", "Pattern"]
         )
-        self._guide_table.horizontalHeader().setSectionResizeMode(
-            4, QHeaderView.ResizeMode.Stretch
-        )
+        guide_hdr = self._guide_table.horizontalHeader()
+        guide_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        guide_hdr.setStretchLastSection(True)
 
         self._tabs.addTab(self._std_edit, "Standard .sieve")
         self._tabs.addTab(self._rc_edit, "Roundcube .sieve")

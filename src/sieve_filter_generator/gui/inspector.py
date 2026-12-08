@@ -94,9 +94,10 @@ class MessageInspectorWidget(QWidget):
         self._headers_table.setSelectionMode(
             QTableWidget.SelectionMode.SingleSelection
         )
-        self._headers_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
-        )
+        hdr_view = self._headers_table.horizontalHeader()
+        hdr_view.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr_view.setStretchLastSection(True)
+        self._headers_table.setColumnWidth(0, 150)
         self._headers_table.itemSelectionChanged.connect(
             self._update_action_buttons
         )
