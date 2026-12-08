@@ -22,14 +22,10 @@ _URL_HOST_RE = re.compile(r"https?://([a-z0-9.-]+\.[a-z]{2,})", re.IGNORECASE)
 
 def _literal_hit_indices(
     term_lower: str,
-    corpus_values: list[tuple[str, ...]],
+    corpus_lower: list[str],
 ) -> set[int]:
     """Return message indices where *term_lower* matches literally."""
-    hits: set[int] = set()
-    for idx, vals in enumerate(corpus_values):
-        if any(term_lower in _ascii_lower(v) for v in vals):
-            hits.add(idx)
-    return hits
+    return {idx for idx, text in enumerate(corpus_lower) if term_lower in text}
 
 
 def _mine_ngrams(
@@ -67,21 +63,52 @@ def _mine_ngrams(
 
     scores, _ = chi2(matrix, labels)
     vocab = vec.get_feature_names_out()
+    n_spam = len(spam_texts)
+    spam_mat = matrix[:n_spam]
+    ham_mat = matrix[n_spam:]
 
-    ranked: list[tuple[str, frozenset[int], frozenset[int], float]] = []
+    # Pre-filter with sparse column counts before literal verification.
+    s_counts = np.asarray(spam_mat.sum(axis=0)).ravel()
+    h_counts = np.asarray(ham_mat.sum(axis=0)).ravel()
+
+    candidates: list[tuple[int, float, int]] = []
     for col_idx, term in enumerate(vocab):
-        # Require term to be substring-safe and verify literal Sieve match.
         term_str = str(term)
         if len(term_str) < 4:
             continue
+        s_cnt = int(s_counts[col_idx])
+        if s_cnt < min_support:
+            continue
+        h_cnt = int(h_counts[col_idx])
+        if s_cnt <= h_cnt:
+            continue
+        sc = float(scores[col_idx]) if not np.isnan(scores[col_idx]) else 0.0
+        candidates.append((s_cnt - 3 * h_cnt, sc, col_idx))
+
+    if not candidates:
+        return []
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+    # Pre-lowercase verification corpora once per _mine_ngrams call.
+    v_spam_lower = [
+        "\n".join(_ascii_lower(v) for v in vals) for vals in verify_spam
+    ]
+    v_ham_lower = [
+        "\n".join(_ascii_lower(v) for v in vals) for vals in verify_ham
+    ]
+
+    ranked: list[tuple[str, frozenset[int], frozenset[int], float]] = []
+    verify_cap = max(max_features * 10, 400)
+    for _, score, col_idx in candidates[:verify_cap]:
+        term_str = str(vocab[col_idx])
         term_lower = _ascii_lower(term_str)
-        s_rows = _literal_hit_indices(term_lower, verify_spam)
+        s_rows = _literal_hit_indices(term_lower, v_spam_lower)
         if len(s_rows) < min_support:
             continue
-        h_rows = _literal_hit_indices(term_lower, verify_ham)
+        h_rows = _literal_hit_indices(term_lower, v_ham_lower)
         if len(s_rows) <= len(h_rows):
             continue
-        score = float(scores[col_idx]) if not np.isnan(scores[col_idx]) else 0.0
         ranked.append((term_str, frozenset(s_rows), frozenset(h_rows), score))
 
     ranked.sort(
